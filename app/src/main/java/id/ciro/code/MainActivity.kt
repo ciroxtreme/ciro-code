@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 private val BG = Color.parseColor("#0d1117")
@@ -81,7 +82,7 @@ class MainActivity : Activity() {
             setOnEditorActionListener { _, _, _ -> run(text.toString()); setText(""); true }
         }
         termOut.typeface = mono; termOut.textSize = 13f; editor.typeface = mono
-        val term = column(scroll(termOut), boxed(cmd), bar(action("refresh", "Restart") { startShell() }, action("trash", "Bersihkan") { termOut.text = "" }))
+        val term = column(scroll(termOut), boxed(cmd), bar(action("term", "Ubuntu", GREEN) { startActivity(android.content.Intent(this, LinuxActivity::class.java)) }, action("refresh", "Restart") { startShell() }, action("trash", "Bersihkan") { termOut.text = "" }))
         val prompt = input("Suruh agent ngapain?")
         val agent = column(scroll(chat), boxed(prompt), bar(
             action("send", "Kirim", GREEN) { ask(prompt) },
@@ -238,33 +239,123 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun tool(name: String, desc: String, vararg params: String): JSONObject {
+        val props = JSONObject()
+        params.forEach { props.put(it, JSONObject().put("type", "string")) }
+        return JSONObject().put("type", "function").put("function", JSONObject().put("name", name).put("description", desc)
+            .put("parameters", JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(params.toList()))))
+    }
+
+    private fun inside(path: String): File {
+        val f = File(root, path).canonicalFile
+        val base = root.canonicalPath
+        require(f.path == base || f.path.startsWith(base + "/")) { "Path di luar workspace" }
+        return f
+    }
+
+    private fun allowed(title: String, detail: String): Boolean {
+        val latch = CountDownLatch(1)
+        var ok = false
+        runOnUiThread {
+            if (isFinishing) latch.countDown() else AlertDialog.Builder(this).setTitle(title).setMessage(detail).setCancelable(false)
+                .setPositiveButton("Izinkan") { _, _ -> ok = true; latch.countDown() }
+                .setNegativeButton("Tolak") { _, _ -> latch.countDown() }.show()
+        }
+        latch.await()
+        return ok
+    }
+
+    private fun execute(name: String, args: JSONObject): String = when (name) {
+        "list_files" -> root.walkTopDown().onEnter { it.name != ".git" }.filter { it != root }.take(300)
+            .joinToString("\n") { it.relativeTo(root).path + if (it.isDirectory) "/" else "" }.ifEmpty { "(kosong)" }
+        "read_file" -> inside(args.getString("path")).let { if (it.length() > 200_000) "File terlalu besar" else it.readText() }
+        "write_file" -> {
+            val f = inside(args.getString("path"))
+            val content = args.getString("content")
+            if (content.length > 20000) "Ditolak: isi lebih dari 20000 karakter, pecah jadi beberapa file"
+            else if (!allowed("Tulis ${args.getString("path")}?", content)) "Ditolak oleh user"
+            else {
+                f.parentFile?.mkdirs(); f.writeText(content)
+                runOnUiThread { if (file?.canonicalFile == f) editor.setText(content); listFiles() }
+                "Tersimpan"
+            }
+        }
+        "run_command" -> {
+            val command = args.getString("command")
+            if (!allowed("Jalankan perintah?", command)) "Ditolak oleh user" else {
+                val p = ProcessBuilder("/system/bin/sh", "-c", command).directory(root).redirectErrorStream(true).start()
+                p.outputStream.close()
+                val out = StringBuffer()
+                val reader = thread(isDaemon = true) {
+                    runCatching {
+                        val r = p.inputStream.reader(); val b = CharArray(2048)
+                        while (true) { val n = r.read(b); if (n < 0) break; if (out.length < 8000) out.append(b, 0, n) }
+                    }
+                }
+                reader.join(30000)
+                val done = !reader.isAlive
+                if (!done) p.destroy()
+                val text = out.toString()
+                runOnUiThread { append(termOut, "[agent] $ $command\n$text\n") }
+                (if (done) "exit ${p.waitFor()}" else "timeout 30 detik") + "\n" + text
+            }
+        }
+        else -> "Alat tidak dikenal"
+    }
+
+    private fun request(url: String, key: String, body: JSONObject): JSONObject {
+        val c = URL("$url/chat/completions").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true
+        c.connectTimeout = 20000; c.readTimeout = 120000
+        c.setRequestProperty("Authorization", "Bearer $key")
+        c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}: ${c.errorStream?.bufferedReader()?.readText()?.take(300)}")
+        return JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+    }
+
     private fun ask(prompt: EditText) {
         val q = prompt.text.toString().trim()
         val key = prefs.getString("key", "")!!
         val url = prefs.getString("url", "https://routerai.ru/api/v1")!!
         val model = prefs.getString("model", "anthropic/claude-sonnet-5")!!
-        if (q.isEmpty()) return
+        if (q.isEmpty() || !prompt.isEnabled) return
         if (key.isEmpty()) return settings()
         if (!url.startsWith("https://")) return toast("Base URL harus https")
+        save()
         prompt.setText(""); prompt.isEnabled = false
-        append(chat, "\nKamu: $q\n…\n")
-        val context = file?.let { "\n\nFile terbuka ${it.name}:\n${editor.text.take(30000)}" } ?: ""
+        append(chat, "\nKamu: $q\n")
+        val open = file?.let { "File yang sedang dibuka: ${it.relativeTo(root).path}." } ?: ""
         val user = JSONObject().put("role", "user").put("content", q)
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content",
-            "Kamu asisten coding. Jika mengubah file, beri isi file LENGKAP dalam satu blok ```.$context"))
+            "Kamu agent coding di HP Android. Pakai alat untuk melihat, membaca, menulis file dan menjalankan perintah; jangan menebak isi proyek. Shell-nya /system/bin/sh tanpa root; node, python, git umumnya tidak ada. $open"))
         for (i in maxOf(0, history.length() - 10) until history.length()) messages.put(history.get(i))
         messages.put(user)
+        val tools = JSONArray()
+            .put(tool("list_files", "Daftar semua file di workspace"))
+            .put(tool("read_file", "Baca file", "path"))
+            .put(tool("write_file", "Buat atau timpa file dengan isi lengkap", "path", "content"))
+            .put(tool("run_command", "Jalankan perintah shell di workspace", "command"))
         thread {
             val result = runCatching {
-                val c = URL("$url/chat/completions").openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true
-                c.connectTimeout = 20000; c.readTimeout = 120000
-                c.setRequestProperty("Authorization", "Bearer $key")
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(JSONObject().put("model", model).put("messages", messages).toString().toByteArray()) }
-                if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}: ${c.errorStream?.bufferedReader()?.readText()?.take(300)}")
-                JSONObject(c.inputStream.bufferedReader().readText())
-                    .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                var answer: String? = null
+                var step = 0
+                while (answer == null && step++ < 8) {
+                    val reply = request(url, key, JSONObject().put("model", model).put("messages", messages).put("tools", tools))
+                    messages.put(reply)
+                    val calls = reply.optJSONArray("tool_calls")
+                    if (calls == null || calls.length() == 0) answer = if (reply.isNull("content")) "" else reply.getString("content")
+                    else for (n in 0 until calls.length()) {
+                        val call = calls.getJSONObject(n)
+                        val f = call.getJSONObject("function")
+                        val name = f.getString("name")
+                        runOnUiThread { append(chat, "• $name\n") }
+                        val output = runCatching { execute(name, JSONObject(f.optString("arguments").ifBlank { "{}" })) }
+                            .getOrElse { "Error: ${it.message}" }
+                        messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", output.take(30000)))
+                    }
+                }
+                answer ?: "Berhenti setelah 8 langkah. Ketik \"lanjut\" kalau perlu."
             }
             runOnUiThread {
                 prompt.isEnabled = true
