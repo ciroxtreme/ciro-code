@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -20,6 +21,8 @@ private val BG = Color.parseColor("#0d1117")
 private val PANEL = Color.parseColor("#151b26")
 private val TEXT = Color.parseColor("#e6edf3")
 private val MUTED = Color.parseColor("#8b98ad")
+private val CARD = Color.parseColor("#1a2231")
+private val BLUE = Color.parseColor("#58a6ff")
 private val GREEN = Color.parseColor("#2ea043")
 
 class MainActivity : Activity() {
@@ -33,13 +36,32 @@ class MainActivity : Activity() {
     private lateinit var termOut: TextView
     private lateinit var chat: TextView
     private lateinit var pages: List<View>
-    private val tabs = mutableListOf<Button>()
+    private val tabs = mutableListOf<TextView>()
+    private lateinit var heading: TextView
     private val history = JSONArray()
     private var lastReply = ""
     private var shell: Process? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val log = File(filesDir, "crash.txt")
+        if (log.exists()) return report(log)
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            log.writeText(e.stackTraceToString())
+            previous?.uncaughtException(t, e)
+        }
+        try { build() } catch (e: Throwable) { log.writeText(e.stackTraceToString()); report(log) }
+    }
+
+    private fun report(log: File) {
+        val info = "Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n${log.readText().take(6000)}"
+        setContentView(scroll(column(
+            button("Coba buka lagi") { log.delete(); recreate() },
+            output().apply { text = info })).apply { setBackgroundColor(BG); fitsSystemWindows = true })
+    }
+
+    private fun build() {
         dir = root
         window.statusBarColor = PANEL
         window.navigationBarColor = PANEL
@@ -53,24 +75,35 @@ class MainActivity : Activity() {
         termOut = output().apply { typeface = Typeface.MONOSPACE }
         chat = output().apply { text = "Halo! Atur RouterAI lewat tombol ⚙, lalu tanya apa saja.\n" }
 
-        val files = column(row(button("+ File") { newEntry(false) }, button("+ Folder") { newEntry(true) }), scroll(fileList))
+        val files = column(bar(action("plus", "File baru") { newEntry(false) }, action("files", "Folder baru") { newEntry(true) }), scroll(fileList))
         val cmd = input("ketik perintah…").apply {
-            typeface = Typeface.MONOSPACE; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
+            typeface = mono; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, _, _ -> run(text.toString()); setText(""); true }
         }
-        val term = column(scroll(termOut), cmd, row(button("Stop / restart") { startShell() }, button("Bersihkan") { termOut.text = "" }))
+        termOut.typeface = mono; termOut.textSize = 13f; editor.typeface = mono
+        val term = column(scroll(termOut), boxed(cmd), bar(action("refresh", "Restart") { startShell() }, action("trash", "Bersihkan") { termOut.text = "" }))
         val prompt = input("Suruh agent ngapain?")
-        val agent = column(scroll(chat), prompt, row(
-            button("Kirim") { ask(prompt) },
-            button("Terapkan ke file") { applyReply() }))
+        val agent = column(scroll(chat), boxed(prompt), bar(
+            action("send", "Kirim", GREEN) { ask(prompt) },
+            action("check", "Terapkan ke file") { applyReply() }))
 
         pages = listOf(files, editor, agent, term)
         val body = FrameLayout(this).apply { pages.forEach { addView(it, -1, -1) } }
-        val header = row(
-            TextView(this).apply { text = "  <> Ciro Code"; textSize = 18f; setTextColor(TEXT) },
-            button("⚙") { settings() }, button("Simpan") { save() }, button("▶ Run") { runFile() })
-        val nav = row(*listOf("Files", "Code", "Agent", "Terminal").mapIndexed { i, name ->
-            button(name) { show(i) }.also { tabs.add(it) }
+        heading = label("ciro-code", 17f, bold)
+        val header = LinearLayout(this).apply {
+            setBackgroundColor(PANEL); setGravity(16); setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(ImageView(context).apply { setImageResource(res("app")); clipToOutline = true; background = round(GREEN) }, dp(34), dp(34))
+            addView(heading.apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(iconButton("save") { save(); toast("Tersimpan") }, dp(44), dp(44))
+            addView(iconButton("gear") { settings() }, dp(44), dp(44))
+            addView(action("play", "Run", GREEN) { runFile() }, -2, dp(40))
+        }
+        val nav = bar(*listOf("Files" to "files", "Code" to "code", "Agent" to "bot", "Terminal" to "term").mapIndexed { i, item ->
+            label(item.first, 11f, bold).apply {
+                setGravity(17); setPadding(0, dp(6), 0, dp(4)); setOnClickListener { show(i) }
+                setCompoundDrawablesWithIntrinsicBounds(0, res("ic_" + item.second), 0, 0)
+                tabs.add(this)
+            }
         }.toTypedArray())
         setContentView(column().apply {
             setBackgroundColor(BG)
@@ -83,18 +116,39 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         children.forEach { if (it is ScrollView) addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) else addView(it) }
     }
-    private fun row(vararg children: View) = LinearLayout(this).apply {
-        setBackgroundColor(PANEL); setGravity(16)
-        children.forEach { addView(it, LinearLayout.LayoutParams(0, -2, if (it is Button) 1f else 2f)) }
+    private val ui by lazy { Typeface.createFromAsset(assets, "ui.ttf") }
+    private val bold by lazy { Typeface.createFromAsset(assets, "bold.ttf") }
+    private val mono by lazy { Typeface.createFromAsset(assets, "mono.ttf") }
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun res(name: String) = resources.getIdentifier(name, "drawable", packageName)
+    private fun round(color: Int) = GradientDrawable().apply { setColor(color); setCornerRadius(dp(10).toFloat()) }
+    private fun label(s: String, size: Float, face: Typeface) = TextView(this).apply { text = s; textSize = size; typeface = face; setTextColor(TEXT) }
+    private fun tint(view: TextView, color: Int) {
+        view.setTextColor(color)
+        view.compoundDrawables.forEach { it?.mutate()?.setTint(color) }
     }
-    private fun button(label: String, action: () -> Unit) = Button(this).apply {
-        text = label; setAllCaps(false); textSize = 13f; setTextColor(TEXT)
-        setBackgroundColor(Color.TRANSPARENT); setOnClickListener { action() }
+    private fun bar(vararg children: View) = LinearLayout(this).apply {
+        setBackgroundColor(PANEL); setPadding(dp(6), dp(6), dp(6), dp(6))
+        children.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }) }
     }
+    private fun action(icon: String, s: String, color: Int = CARD, onTap: () -> Unit) = LinearLayout(this).apply {
+        background = round(color); setGravity(17); setPadding(dp(14), dp(10), dp(14), dp(10))
+        addView(ImageView(context).apply { setImageResource(res("ic_$icon")) }, dp(18), dp(18))
+        addView(label(s, 14f, bold).apply { setPadding(dp(8), 0, 0, 0) })
+        setOnClickListener { onTap() }
+    }
+    private fun iconButton(icon: String, onTap: () -> Unit) = ImageView(this).apply {
+        setImageResource(res("ic_$icon")); setColorFilter(MUTED); scaleType = ImageView.ScaleType.CENTER; setOnClickListener { onTap() }
+    }
+    private fun boxed(field: EditText) = FrameLayout(this).apply {
+        setPadding(dp(10), dp(8), dp(10), dp(8)); field.background = round(CARD); addView(field)
+    }
+    private fun button(s: String, onTap: () -> Unit) = action("up", s, CARD, onTap)
     private fun input(h: String) = EditText(this).apply {
-        hint = h; setTextColor(TEXT); setHintTextColor(MUTED); setPadding(32, 24, 32, 24)
+        hint = h; textSize = 14f; typeface = ui; setTextColor(TEXT); setHintTextColor(MUTED); background = null
+        setPadding(dp(14), dp(12), dp(14), dp(12))
     }
-    private fun output() = TextView(this).apply { setTextColor(TEXT); setTextIsSelectable(true); setPadding(32, 24, 32, 24) }
+    private fun output() = label("", 14f, ui).apply { setTextIsSelectable(true); setPadding(dp(14), dp(12), dp(14), dp(12)) }
     private fun scroll(child: View) = ScrollView(this).apply { addView(child) }
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     private fun append(view: TextView, s: String) {
@@ -103,22 +157,28 @@ class MainActivity : Activity() {
     }
     private fun show(i: Int) {
         pages.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
-        tabs.forEachIndexed { n, b -> b.setTextColor(if (n == i) GREEN else MUTED) }
+        tabs.forEachIndexed { n, b -> tint(b, if (n == i) GREEN else MUTED) }
         if (i == 0) listFiles()
     }
 
     private fun listFiles() {
         fileList.removeAllViews()
-        if (dir != root) fileList.addView(button("↑ ..") { dir = dir.parentFile!!; listFiles() })
+        fun item(name: String, icon: String, color: Int, onTap: () -> Unit) = fileList.addView(label(name, 15f, ui).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12)); compoundDrawablePadding = dp(12); setGravity(16)
+            setCompoundDrawablesWithIntrinsicBounds(res("ic_$icon"), 0, 0, 0)
+            compoundDrawables[0]?.mutate()?.setTint(color)
+            setOnClickListener { onTap() }
+        })
+        if (dir != root) item("..", "up", MUTED) { dir = dir.parentFile!!; listFiles() }
         dir.listFiles().orEmpty().sortedWith(compareBy({ !it.isDirectory }, { it.name })).forEach { f ->
-            fileList.addView(button((if (f.isDirectory) "📁 " else "📄 ") + f.name) {
+            item(f.name, if (f.isDirectory) "files" else "file", if (f.isDirectory) BLUE else MUTED) {
                 if (f.isDirectory) { dir = f; listFiles() } else open(f)
-            }.apply { gravity = 8388627 })
+            }
         }
     }
     private fun open(f: File) {
         if (f.length() > 500_000) return toast("File terlalu besar")
-        save(); file = f; editor.setText(f.readText()); show(1)
+        save(); file = f; heading.text = f.name; editor.setText(f.readText()); show(1)
     }
     private fun save() { file?.writeText(editor.text.toString()) }
     private fun newEntry(folder: Boolean) {
@@ -225,6 +285,6 @@ class MainActivity : Activity() {
             .setNegativeButton("Batal", null).show()
     }
 
-    override fun onPause() { save(); super.onPause() }
+    override fun onPause() { if (::editor.isInitialized) save(); super.onPause() }
     override fun onDestroy() { shell?.destroy(); super.onDestroy() }
 }
