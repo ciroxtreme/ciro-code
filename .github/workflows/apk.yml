@@ -11,6 +11,9 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.11.1" }
+      - uses: actions/cache@v4
+        with: { path: ~/.android/debug.keystore, key: debug-keystore-v1 }
+      - run: bash proot.sh
       - run: gradle assembleDebug
       - name: Upload APK to Release (bypass artifact quota)
         env:
