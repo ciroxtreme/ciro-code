@@ -1,0 +1,185 @@
+package id.ciro.code
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
+import android.widget.*
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
+import kotlin.concurrent.thread
+
+@SuppressLint("StaticFieldLeak")
+private object Client : TerminalSessionClient {
+    var view: TerminalView? = null
+    var session: TerminalSession? = null
+    override fun onTextChanged(changedSession: TerminalSession) { view?.onScreenUpdated() }
+    override fun onTitleChanged(changedSession: TerminalSession) {}
+    override fun onSessionFinished(finishedSession: TerminalSession) { view?.onScreenUpdated() }
+    override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
+        val clip = view?.context?.getSystemService(ClipboardManager::class.java)
+        clip?.setPrimaryClip(ClipData.newPlainText("terminal", text))
+    }
+    override fun onPasteTextFromClipboard(session: TerminalSession) {
+        val clip = view?.context?.getSystemService(ClipboardManager::class.java)
+        clip?.primaryClip?.getItemAt(0)?.text?.let { session.emulator?.paste(it.toString()) }
+    }
+    override fun onBell(session: TerminalSession) {}
+    override fun onColorsChanged(session: TerminalSession) {}
+    override fun onTerminalCursorStateChange(state: Boolean) {}
+    override fun getTerminalCursorStyle(): Int? = null
+    override fun logError(tag: String?, message: String?) {}
+    override fun logWarn(tag: String?, message: String?) {}
+    override fun logInfo(tag: String?, message: String?) {}
+    override fun logDebug(tag: String?, message: String?) {}
+    override fun logVerbose(tag: String?, message: String?) {}
+    override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
+    override fun logStackTrace(tag: String?, e: Exception?) {}
+}
+
+class LinuxActivity : Activity(), TerminalViewClient {
+    private lateinit var term: TerminalView
+    private lateinit var status: TextView
+    private var ctrl = false
+    private var size = 30
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        size = (13 * resources.displayMetrics.scaledDensity).toInt()
+        status = TextView(this).apply { setTextColor(Color.WHITE); setPadding(24, 16, 24, 16) }
+        term = TerminalView(this, null).apply {
+            setTerminalViewClient(this@LinuxActivity); setTextSize(size)
+            setTypeface(Typeface.createFromAsset(assets, "mono.ttf"))
+            isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
+        }
+        val keys = LinearLayout(this)
+        fun key(label: String, tap: () -> Unit) = keys.addView(Button(this).apply {
+            text = label; setAllCaps(false); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        fun send(s: String) { Client.session?.write(s) }
+        key("ESC") { send("\u001b") }; key("TAB") { send("\t") }
+        key("CTRL") { ctrl = !ctrl; status.text = if (ctrl) "CTRL aktif" else "" }
+        key("←") { send("\u001b[D") }; key("↑") { send("\u001b[A") }; key("↓") { send("\u001b[B") }; key("→") { send("\u001b[C") }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK)
+            addView(status); addView(term, LinearLayout.LayoutParams(-1, 0, 1f)); addView(keys)
+        })
+        Client.view = term
+        val old = Client.session
+        if (old != null) term.attachSession(old) else prepare()
+    }
+
+    private fun prepare() {
+        status.text = "Menyiapkan…"
+        thread {
+            val result = runCatching {
+                val tools = File(filesDir, "proot").apply { mkdirs() }
+                assets.list("proot")!!.forEach { name ->
+                    val out = File(tools, name)
+                    assets.open("proot/$name").use { i -> out.outputStream().use { i.copyTo(it) } }
+                    out.setExecutable(true)
+                }
+                val rootfs = File(filesDir, "ubuntu")
+                val archive = File(filesDir, "ubuntu.tar.gz")
+                if (!rootfs.exists()) {
+                    val (hash, url) = assets.open("ubuntu.txt").bufferedReader().readText().trim().split(" ")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var total = 0L
+                    URL(url).openStream().use { input ->
+                        archive.outputStream().use { out ->
+                            val buf = ByteArray(65536)
+                            var shown = -1L
+                            while (true) {
+                                val n = input.read(buf); if (n < 0) break
+                                out.write(buf, 0, n); digest.update(buf, 0, n); total += n
+                                val mb = total shr 20
+                                if (mb != shown) { shown = mb; runOnUiThread { status.text = "Mengunduh Ubuntu… $mb MB" } }
+                            }
+                        }
+                    }
+                    check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Checksum tidak cocok" }
+                }
+                val workspace = File(filesDir, "workspace").apply { mkdirs() }
+                File(filesDir, "start.sh").apply { writeText(script(tools, rootfs, archive, workspace)) }
+            }
+            runOnUiThread {
+                result.onSuccess { start(it) }.onFailure { status.text = "Gagal: ${it.message}. Kembali lalu coba lagi." }
+            }
+        }
+    }
+
+    private fun script(tools: File, rootfs: File, archive: File, workspace: File): String {
+        val tmp = File(cacheDir, "proot").apply { mkdirs() }
+        val r = rootfs.path
+        return """
+export LD_LIBRARY_PATH='${tools.path}' PROOT_LOADER='${tools.path}/loader' PROOT_TMP_DIR='${tmp.path}'
+P='${tools.path}/proot'
+if [ ! -d '$r' ]; then
+  echo 'Mengekstrak Ubuntu…'
+  rm -rf '$r.tmp'; mkdir -p '$r.tmp'
+  "${'$'}P" --link2symlink -0 /system/bin/tar -xzf '${archive.path}' -C '$r.tmp' --exclude='dev/*' || { echo 'Ekstrak gagal'; exit 1; }
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > '$r.tmp/etc/resolv.conf'
+  echo 'APT::Sandbox::User "root";' > '$r.tmp/etc/apt/apt.conf.d/99ciro'
+  mv '$r.tmp' '$r'; rm -f '${archive.path}'
+fi
+mkdir -p '$r/root/workspace'
+unset LD_PRELOAD
+exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys -b '$r/tmp:/dev/shm' -b '${workspace.path}:/root/workspace' -w /root/workspace /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login
+"""
+    }
+
+    private fun start(script: File) {
+        status.text = ""
+        val env = System.getenv().map { "${it.key}=${it.value}" }.toTypedArray()
+        val session = TerminalSession("/system/bin/sh", filesDir.path, arrayOf("sh", script.path), env, 3000, Client)
+        Client.session = session
+        term.attachSession(session)
+        term.requestFocus()
+    }
+
+    override fun onDestroy() { if (Client.view === term) Client.view = null; super.onDestroy() }
+
+    override fun onSingleTapUp(e: MotionEvent) {
+        term.requestFocus()
+        getSystemService(InputMethodManager::class.java).showSoftInput(term, 0)
+    }
+    override fun onScale(scale: Float): Float {
+        if (scale < 0.9f || scale > 1.1f) { size = (size + if (scale > 1f) 2 else -2).coerceIn(16, 72); term.setTextSize(size); return 1f }
+        return scale
+    }
+    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) { Client.session = null; finish(); return true }
+        return false
+    }
+    override fun readControlKey(): Boolean { val c = ctrl; if (c) { ctrl = false; status.text = "" }; return c }
+    override fun readAltKey() = false
+    override fun readShiftKey() = false
+    override fun readFnKey() = false
+    override fun shouldBackButtonBeMappedToEscape() = false
+    override fun shouldEnforceCharBasedInput() = true
+    override fun shouldUseCtrlSpaceWorkaround() = false
+    override fun isTerminalViewSelected() = true
+    override fun copyModeChanged(copyMode: Boolean) {}
+    override fun onKeyUp(keyCode: Int, e: KeyEvent) = false
+    override fun onLongPress(event: MotionEvent) = false
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession) = false
+    override fun onEmulatorSet() {}
+    override fun logError(tag: String?, message: String?) {}
+    override fun logWarn(tag: String?, message: String?) {}
+    override fun logInfo(tag: String?, message: String?) {}
+    override fun logDebug(tag: String?, message: String?) {}
+    override fun logVerbose(tag: String?, message: String?) {}
+    override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
+    override fun logStackTrace(tag: String?, e: Exception?) {}
+}
