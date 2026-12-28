@@ -65,7 +65,7 @@ class LinuxActivity : Activity(), TerminalViewClient {
         }
         val keys = LinearLayout(this)
         fun key(label: String, tap: () -> Unit) = keys.addView(Button(this).apply {
-            text = label; setAllCaps(false); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
+            text = label; typeface = Typeface.createFromAsset(assets, "mono.ttf"); setAllCaps(false); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         fun send(s: String) { Client.session?.write(s) }
         key("ESC") { send("\u001b") }; key("TAB") { send("\t") }
@@ -76,8 +76,23 @@ class LinuxActivity : Activity(), TerminalViewClient {
             addView(status); addView(term, LinearLayout.LayoutParams(-1, 0, 1f)); addView(keys)
         })
         Client.view = term
+        askStorage()
         val old = Client.session
         if (old != null) term.attachSession(old) else prepare()
+    }
+
+    private fun askStorage() {
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            val p = "android.permission.WRITE_EXTERNAL_STORAGE"
+            if (checkSelfPermission(p) != 0) requestPermissions(arrayOf(p, "android.permission.READ_EXTERNAL_STORAGE"), 1)
+        } else if (!android.os.Environment.isExternalStorageManager()) {
+            android.app.AlertDialog.Builder(this).setTitle("Akses semua file?")
+                .setMessage("Ubuntu dan AI di dalamnya bisa membaca, mengubah, dan menghapus file di penyimpanan internal (/sdcard). Isi yang dibaca AI terkirim ke server model.")
+                .setPositiveButton("Buka pengaturan") { _, _ ->
+                    startActivity(android.content.Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", android.net.Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Nanti", null).show()
+        }
     }
 
     private fun prepare() {
@@ -135,7 +150,7 @@ if [ ! -d '$r' ]; then
 fi
 mkdir -p '$r/root/workspace'
 unset LD_PRELOAD
-exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys -b '$r/tmp:/dev/shm' -b '${workspace.path}:/root/workspace' -w /root/workspace /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login
+exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys -b '$r/tmp:/dev/shm' -b '${workspace.path}:/root/workspace' -b /storage/emulated/0:/sdcard -w /root/workspace /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login
 """
     }
 
