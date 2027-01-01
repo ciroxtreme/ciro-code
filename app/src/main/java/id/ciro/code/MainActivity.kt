@@ -29,6 +29,7 @@ private val CARD = Color.parseColor("#1a2231")
 private val BLUE = Color.parseColor("#58a6ff")
 private val GREEN = Color.parseColor("#2ea043")
 
+private const val GIT = "git -c safe.directory='*'"
 private val SYNTAX = listOf(
     Regex("\\b(fun|val|var|class|data|enum|function|const|let|return|if|else|for|while|import|package|private|def|new|true|false|null)\\b") to Color.parseColor("#ff7b72"),
     Regex("\\b([A-Z][A-Za-z0-9_]*|\\d+)\\b") to Color.parseColor("#ffa657"),
@@ -103,7 +104,17 @@ class MainActivity : Activity() {
         pathText = small("")
         val explorer = line(small("EXPLORER").apply { typeface = bold }, iconButton("plus") { newEntry(false) },
             iconButton("files") { newEntry(true) }, iconButton("refresh") { listFiles() })
-        val files = column(explorer, boxed(searchBox), scroll(fileList), pathText)
+        sourceBar = LinearLayout(this)
+        val files = column(explorer, sourceBar, boxed(searchBox), scroll(fileList), pathText)
+        gitList = column()
+        val message = input("Pesan commit…")
+        val gitHead = line(small("SOURCE CONTROL").apply { typeface = bold }, iconButton("refresh") { refreshGit() })
+        val git = column(gitHead, boxed(message), bar(
+            action("check", "Commit", GREEN) {
+                val m = message.text.toString().trim()
+                if (m.isEmpty()) toast("Isi pesan commit dulu") else confirm("Commit SEMUA perubahan?") { gitRun("add -A && $GIT commit -m ${q(m)}") { message.setText("") } }
+            },
+            action("send", "Push") { confirm("Push ke remote?") { gitRun("push") {} } }), scroll(gitList))
         ubuntu = UbuntuPane(this)
         val termHead = line(small("TERMINAL · BASH · UBUNTU").apply { typeface = bold }, iconButton("refresh") { ubuntu.restart() })
         val term = column(termHead)
@@ -114,7 +125,7 @@ class MainActivity : Activity() {
             setOnClickListener { if (q == null) applyReply() else { prompt.setText(q); ask(prompt) } }
         }
         modelText = label("", 13f, bold).apply { background = round(CARD); setPadding(dp(12), dp(9), dp(12), dp(9)); setSingleLine(true); setEllipsize(android.text.TextUtils.TruncateAt.END); setOnClickListener { settings() } }
-        val agentHead = line(label("Agent\nbaca, edit & jalanin kode", 13f, bold), modelText)
+        val agentHead = line(label("Agent\nbaca, edit & jalanin kode", 13f, bold).apply { setCompoundDrawablesWithIntrinsicBounds(res("ic_bot"), 0, 0, 0); compoundDrawablePadding = dp(10) }, modelText)
         val chips = strip(quick("Jelasin file ini", "Jelaskan file yang sedang dibuka"), quick("Cari bug", "Cari bug di file yang sedang dibuka"),
             quick("Jalankan", "Jalankan file yang sedang dibuka"), quick("Terapkan ke file", null))
         val send = iconButton("send") { ask(prompt) }.apply { setColorFilter(TEXT); background = round(GREEN) }
@@ -139,7 +150,7 @@ class MainActivity : Activity() {
         }.toTypedArray())
         val code = column(HorizontalScrollView(this).apply { setBackgroundColor(PANEL); addView(fileTabs) }, crumb)
         code.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f)); code.addView(symbols)
-        pages = listOf(files, code, agent, term)
+        pages = listOf(files, code, agent, term, git)
         val body = FrameLayout(this).apply { pages.forEach { addView(it, -1, -1) } }
         heading = label("ciro-code", 17f, bold)
         status = small("").apply { setTextColor(TEXT); typeface = bold }
@@ -152,7 +163,7 @@ class MainActivity : Activity() {
             addView(iconButton("gear") { settings() }, dp(44), dp(44))
             addView(action("play", "Run", GREEN) { runFile() }, -2, dp(40))
         }
-        nav = bar(*listOf("Files" to "files", "Code" to "code", "Agent" to "bot", "Terminal" to "term").mapIndexed { i, item ->
+        nav = bar(*listOf("Files" to "files", "Code" to "code", "Agent" to "bot", "Terminal" to "term", "Git" to "git").mapIndexed { i, item ->
             label(item.first, 11f, bold).apply {
                 setGravity(17); setPadding(0, dp(6), 0, dp(4)); setOnClickListener { show(i) }
                 setCompoundDrawablesWithIntrinsicBounds(0, res("ic_" + item.second), 0, 0)
@@ -219,28 +230,113 @@ class MainActivity : Activity() {
         tabs.forEachIndexed { n, b -> tint(b, if (n == i) GREEN else MUTED) }
         if (i == 0) listFiles()
         if (i == 3) ubuntu.open()
+        if (i == 4) refreshGit()
+        if (i == 1) file?.let { if (!dirty && it.isFile && it.length() <= 500_000 && it.readText() != editor.text.toString()) load(it) }
         if (i == 2) modelText.text = prefs.getString("model", "anthropic/claude-sonnet-5")!!.substringAfterLast('/') + "  ▾"
     }
 
+    private val sdcard = File("/storage/emulated/0")
+    private var base: File? = null
+    private val expanded = mutableSetOf<File>()
+
     private fun listFiles() {
+        val top = base ?: root
+        sourceBar.removeAllViews(); sourceBar.setPadding(dp(10), 0, dp(10), 0)
+        listOf("Aplikasi" to root, "/sdcard" to sdcard).forEach { (name, folder) ->
+            sourceBar.addView(label(name, 13f, bold).apply {
+                setGravity(17); setPadding(0, dp(9), 0, dp(9))
+                if (folder == top) background = round(CARD) else setTextColor(MUTED)
+                setOnClickListener { base = folder; dir = folder; expanded.clear(); listFiles() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        pathText.text = "●  " + guest(dir)
         fileList.removeAllViews()
-        fun item(name: String, icon: String, color: Int, onTap: () -> Unit) = fileList.addView(label(name, 15f, ui).apply {
-            setPadding(dp(16), dp(12), dp(16), dp(12)); compoundDrawablePadding = dp(12); setGravity(16)
-            setCompoundDrawablesWithIntrinsicBounds(res("ic_$icon"), 0, 0, 0)
-            compoundDrawables[0]?.mutate()?.setTint(color)
-            setOnClickListener { onTap() }
-        })
-        if (dir != root) item("..", "up", MUTED) { dir = dir.parentFile!!; listFiles() }
-        pathText.text = "●  Penyimpanan aplikasi · /" + dir.relativeTo(root.parentFile!!).path
-        dir.listFiles().orEmpty().filter { it.name.contains(searchBox.text.toString(), true) }.sortedWith(compareBy({ !it.isDirectory }, { it.name })).forEach { f ->
-            item(f.name, if (f.isDirectory) "files" else "file", if (f.isDirectory) BLUE else MUTED) {
-                if (f.isDirectory) { dir = f; listFiles() } else open(f)
+        val query = searchBox.text.toString()
+        fun tree(folder: File, depth: Int) {
+            folder.listFiles().orEmpty().sortedWith(compareBy({ !it.isDirectory }, { it.name })).take(300).forEach { f ->
+                val isOpen = f in expanded
+                if (f.isDirectory || f.name.contains(query, true)) fileList.addView(label((if (!f.isDirectory) "     " else if (isOpen) "▾  " else "▸  ") + f.name, 15f, ui).apply {
+                    setPadding(dp(12 + depth * 18), dp(10), dp(12), dp(10)); compoundDrawablePadding = dp(10); setGravity(16)
+                    setCompoundDrawablesWithIntrinsicBounds(res(if (f.isDirectory) "ic_files" else "ic_file"), 0, 0, 0)
+                    compoundDrawables[0]?.mutate()?.setTint(if (f.isDirectory) BLUE else MUTED)
+                    setOnClickListener {
+                        if (!f.isDirectory) open(f)
+                        else { if (isOpen) { expanded.remove(f); dir = folder } else { expanded.add(f); dir = f }; listFiles() }
+                    }
+                })
+                if (isOpen) tree(f, depth + 1)
+            }
+        }
+        tree(top, 0)
+    }
+
+    private fun guest(f: File) = if (f.path.startsWith(sdcard.path)) "/sdcard" + f.path.removePrefix(sdcard.path) else "/root/workspace" + f.path.removePrefix(root.path)
+    private fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun shell(command: String, seconds: Int): Pair<Int, String> {
+        val p = ubuntuProcess(this, command)
+        val out = StringBuffer()
+        val reader = thread(isDaemon = true) {
+            runCatching {
+                val r = p.inputStream.reader(); val b = CharArray(2048)
+                while (true) { val n = r.read(b); if (n < 0) break; if (out.length < 12000) out.append(b, 0, n) }
+            }
+        }
+        reader.join(seconds * 1000L)
+        if (reader.isAlive) { p.destroy(); return -1 to "timeout $seconds detik\n$out" }
+        return p.waitFor() to out.toString()
+    }
+
+    private fun confirm(title: String, yes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(guest(dir)).setPositiveButton("Ya") { _, _ -> yes() }.setNegativeButton("Batal", null).show()
+    }
+
+    private var gitBusy = false
+    private fun background(command: String, seconds: Int, done: (Int, String) -> Unit) {
+        if (gitBusy) return toast("Tunggu proses sebelumnya")
+        gitBusy = true
+        val cd = "cd ${q(guest(dir))} && "
+        thread {
+            val r = runCatching { shell(cd + command, seconds) }.getOrElse { 1 to (it.message ?: "Gagal") }
+            runOnUiThread { gitBusy = false; done(r.first, r.second) }
+        }
+    }
+
+    private fun gitRun(args: String, ok: () -> Unit) {
+        toast("Menjalankan git…")
+        background("$GIT $args", 180) { code, out ->
+            if (code == 0) { ok(); toast("Selesai"); refreshGit() }
+            else AlertDialog.Builder(this).setTitle("Git gagal").setMessage(out.takeLast(1500)).setPositiveButton("OK", null).show()
+        }
+    }
+
+    private fun refreshGit() {
+        gitList.removeAllViews(); gitList.addView(small("Memuat ${guest(dir)}…"))
+        background("$GIT status --porcelain -b && echo @@ && $GIT log -5 --pretty=format:'%s — %an · %ar · %h' 2>/dev/null; true", 60) { _, out ->
+            gitList.removeAllViews()
+            if ("command not found" in out) gitList.addView(action("plus", "Pasang git") {
+                toast("Memasang git, tunggu…"); background("apt-get update && apt-get install -y git", 900) { _, _ -> refreshGit() }
+            })
+            else if ("not a git repository" in out) {
+                gitList.addView(small("${guest(dir)} belum jadi repo. Pilih folder proyek di tab Files."))
+                gitList.addView(action("plus", "git init di folder ini") { confirm("git init?") { gitRun("init") {} } })
+            } else {
+                val parts = out.split("@@")
+                val lines = parts[0].trim().lines()
+                gitList.addView(small("Branch: " + lines.first().removePrefix("## ")))
+                gitList.addView(small("PERUBAHAN · ${lines.size - 1} FILE").apply { typeface = bold })
+                lines.drop(1).forEach { gitList.addView(small(it).apply { typeface = mono; setTextColor(TEXT) }) }
+                gitList.addView(small("COMMIT TERAKHIR").apply { typeface = bold })
+                parts.getOrNull(1)?.trim()?.lines()?.forEach { gitList.addView(small("○  $it")) }
             }
         }
     }
+
     private val opened = mutableListOf<File>()
     private var dirty = false
     private lateinit var searchBox: EditText
+    private lateinit var sourceBar: LinearLayout
+    private lateinit var gitList: LinearLayout
     private lateinit var pathText: TextView
     private lateinit var status: TextView
     private lateinit var crumb: TextView
@@ -282,7 +378,7 @@ class MainActivity : Activity() {
                 setOnLongClickListener { save(); opened.remove(f); load(if (f == file) opened.lastOrNull() else file); true }
             })
         }
-        crumb.text = file?.relativeTo(root)?.path?.replace("/", " › ") ?: ""
+        crumb.text = file?.let { guest(it).removePrefix("/root/").replace("/", " › ") } ?: ""
     }
     private fun updateStatus() {
         val at = maxOf(0, editor.selectionStart)
@@ -303,7 +399,7 @@ class MainActivity : Activity() {
         if (f.length() > 500_000) return toast("File terlalu besar")
         save(); load(f); show(1)
     }
-    private fun save() { file?.writeText(editor.text.toString()); dirty = false; if (::status.isInitialized) updateStatus() }
+    private fun save() { if (dirty) file?.writeText(editor.text.toString()); dirty = false; if (::status.isInitialized) updateStatus() }
     private fun newEntry(folder: Boolean) {
         val name = input("nama")
         AlertDialog.Builder(this).setTitle(if (folder) "Folder baru" else "File baru").setView(name)
@@ -319,8 +415,7 @@ class MainActivity : Activity() {
         save()
         val tool = mapOf("sh" to "bash", "js" to "node", "py" to "python3")[f.extension] ?: return toast("Run mendukung .sh, .js, .py")
         show(3)
-        val rel = f.relativeTo(root).path.replace("'", "'\\''")
-        window.decorView.postDelayed({ ubuntu.send("cd /root/workspace && $tool './$rel'\r") }, 300)
+        window.decorView.postDelayed({ ubuntu.send("$tool ${q(guest(f))}\r") }, 300)
     }
 
     private fun settings() {
@@ -382,21 +477,9 @@ class MainActivity : Activity() {
         "run_command" -> {
             val command = args.getString("command")
             if (!allowed("Jalankan perintah?", command)) "Ditolak oleh user" else {
-                val p = ProcessBuilder("/system/bin/sh", "-c", command).directory(root).redirectErrorStream(true).start()
-                p.outputStream.close()
-                val out = StringBuffer()
-                val reader = thread(isDaemon = true) {
-                    runCatching {
-                        val r = p.inputStream.reader(); val b = CharArray(2048)
-                        while (true) { val n = r.read(b); if (n < 0) break; if (out.length < 8000) out.append(b, 0, n) }
-                    }
-                }
-                reader.join(30000)
-                val done = !reader.isAlive
-                if (!done) p.destroy()
-                val text = out.toString()
+                val (code, text) = shell(command, 120)
                 runOnUiThread { append(chat, "$ $command\n${text.take(1000)}\n") }
-                (if (done) "exit ${p.waitFor()}" else "timeout 30 detik") + "\n" + text
+                "exit $code\n" + text.take(8000)
             }
         }
         else -> "Alat tidak dikenal"
@@ -427,7 +510,7 @@ class MainActivity : Activity() {
         val open = file?.let { "File yang sedang dibuka: ${it.relativeTo(root).path}." } ?: ""
         val user = JSONObject().put("role", "user").put("content", q)
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content",
-            "Kamu agent coding di HP Android. Pakai alat untuk melihat, membaca, menulis file dan menjalankan perintah; jangan menebak isi proyek. Shell-nya /system/bin/sh tanpa root; node, python, git umumnya tidak ada. $open"))
+            "Kamu agent coding di HP Android. Pakai alat untuk melihat, membaca, menulis file dan menjalankan perintah; jangan menebak isi proyek. run_command berjalan di bash Ubuntu (proot), cwd /root/workspace, penyimpanan HP di /sdcard. Paket bisa dipasang dengan apt-get -y. $open"))
         for (i in maxOf(0, history.length() - 10) until history.length()) messages.put(history.get(i))
         messages.put(user)
         val tools = JSONArray()

@@ -212,3 +212,21 @@ exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys
     override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
     override fun logStackTrace(tag: String?, e: Exception?) {}
 }
+
+fun ubuntuProcess(context: android.content.Context, command: String): Process {
+    val files = context.filesDir.path
+    val rootfs = File(files, "ubuntu")
+    check(rootfs.exists()) { "Ubuntu belum terpasang. Buka tab Terminal dulu." }
+    val tmp = File(context.cacheDir, "proot").apply { mkdirs() }
+    val args = mutableListOf("$files/proot/proot", "--kill-on-exit", "--link2symlink", "-0", "-r", rootfs.path,
+        "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${rootfs.path}/tmp:/dev/shm", "-b", "$files/workspace:/root/workspace",
+        "-b", "/storage/emulated/0:/sdcard", "-w", "/root/workspace", "/usr/bin/env", "-i", "HOME=/root", "LANG=C.UTF-8",
+        "GIT_TERMINAL_PROMPT=0", "DEBIAN_FRONTEND=noninteractive", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "/bin/bash", "-c", command)
+    val builder = ProcessBuilder(args).redirectErrorStream(true)
+    builder.environment().apply {
+        put("LD_LIBRARY_PATH", "$files/proot"); put("PROOT_LOADER", "$files/proot/loader"); put("PROOT_TMP_DIR", tmp.path)
+        remove("LD_PRELOAD")
+    }
+    return builder.start().also { it.outputStream.close() }
+}
