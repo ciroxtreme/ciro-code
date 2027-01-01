@@ -56,6 +56,13 @@ class UbuntuPane(private val host: Activity) : TerminalViewClient {
 
     lateinit var view: LinearLayout
     private var preparing = false
+    private var startup: String? = null
+
+    fun openWith(command: String) {
+        if (preparing) return
+        startup = command
+        restart()
+    }
 
     init { build() }
 
@@ -150,6 +157,12 @@ class UbuntuPane(private val host: Activity) : TerminalViewClient {
         } }
     }
 
+    private fun startShellArgs(): String {
+        val c = startup ?: return "--login"
+        startup = null
+        return "-i -c '" + "$c; exec /bin/bash --login".replace("'", "'\\''") + "'"
+    }
+
     private fun Activity.script(tools: File, rootfs: File, archive: File, workspace: File): String {
         val tmp = File(cacheDir, "proot").apply { mkdirs() }
         val r = rootfs.path
@@ -166,7 +179,7 @@ if [ ! -d '$r' ]; then
 fi
 mkdir -p '$r/root/workspace'
 unset LD_PRELOAD
-exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys -b '$r/tmp:/dev/shm' -b '${workspace.path}:/root/workspace' -b /storage/emulated/0:/sdcard -w /root/workspace /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login
+exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys -b '$r/tmp:/dev/shm' -b '${workspace.path}:/root/workspace' -b /storage/emulated/0:/sdcard -w /root/workspace /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash ${startShellArgs()}
 """
     }
 

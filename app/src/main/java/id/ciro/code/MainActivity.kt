@@ -102,7 +102,7 @@ class MainActivity : Activity() {
         searchBox = input("Cari file…").apply { setSingleLine(true) }
         searchBox.addTextChangedListener(watch { listFiles() })
         pathText = small("")
-        val explorer = line(small("EXPLORER").apply { typeface = bold }, iconButton("plus") { newEntry(false) },
+        val explorer = line(small("EXPLORER").apply { typeface = bold }, iconButton("bot") { openAgent(dir) }, iconButton("plus") { newEntry(false) },
             iconButton("files") { newEntry(true) }, iconButton("refresh") { listFiles() })
         sourceBar = LinearLayout(this)
         val files = column(explorer, sourceBar, boxed(searchBox), scroll(fileList), pathText)
@@ -171,7 +171,7 @@ class MainActivity : Activity() {
                 setOnClickListener { editor.text.replace(minOf(editor.selectionStart, editor.selectionEnd), maxOf(editor.selectionStart, editor.selectionEnd), if (k == "Tab") "    " else k) }
             }
         }.toTypedArray())
-        val code = column(HorizontalScrollView(this).apply { setBackgroundColor(PANEL); addView(fileTabs) }, crumb)
+        val code = column(HorizontalScrollView(this).apply { setBackgroundColor(PANEL); addView(fileTabs) }, line(crumb, action("bot", "Tanya AI") { askInTerminal() }))
         code.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f)); code.addView(symbols)
         pages = listOf(files, code, agent, term, git)
         val body = FrameLayout(this).apply { pages.forEach { addView(it, -1, -1) } }
@@ -407,7 +407,19 @@ class MainActivity : Activity() {
             })
             fileTabs.addView(tab)
         }
-        crumb.text = file?.let { guest(it).removePrefix("/root/").replace("/", " › ") } ?: ""
+        crumb.text = file?.let { guest(it).removePrefix("/root/").removePrefix("/").replace("/", " › ") } ?: ""
+    }
+    private fun askInTerminal() {
+        val f = file ?: return toast("Buka file dulu")
+        save()
+        openAgent(f.parentFile!!)
+    }
+    private fun openAgent(target: File) {
+        val folder = guest(target)
+        AlertDialog.Builder(this).setTitle("Buka opencode di folder ini?")
+            .setMessage("$folder\n\nSesi terminal sekarang akan ditutup. AI bisa membaca file di folder ini dan mengirim isinya ke server model, jadi pastikan tidak ada token atau password.")
+            .setPositiveButton("Buka") { _, _ -> ubuntu.openWith("cd ${q(folder)} && opencode"); show(3) }
+            .setNegativeButton("Batal", null).show()
     }
     private fun closeTab(f: File) {
         save()
