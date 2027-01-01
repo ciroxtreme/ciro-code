@@ -202,7 +202,7 @@ class MainActivity : Activity() {
             val want = if (r.height() < window.decorView.height * 0.75) View.GONE else View.VISIBLE
             if (nav.visibility != want) nav.visibility = want
         }
-        listFiles(); refreshTabs(); show(0)
+        listFiles(); refreshTabs(); updateStatus(); show(0)
     }
 
     private fun column(vararg children: View) = LinearLayout(this).apply {
@@ -287,6 +287,8 @@ class MainActivity : Activity() {
                         else { if (isOpen) { expanded.remove(f); dir = folder } else { expanded.add(f); dir = f }; listFiles() }
                     }
                 })
+                fileList.getChildAt(fileList.childCount - 1)?.takeIf { f.isDirectory || f.name.contains(query, true) }
+                    ?.setOnLongClickListener { itemMenu(it, f); true }
                 if (isOpen) tree(f, depth + 1)
             }
         }
@@ -421,6 +423,63 @@ class MainActivity : Activity() {
             .setPositiveButton("Buka") { _, _ -> ubuntu.openWith("cd ${q(folder)} && opencode"); show(3) }
             .setNegativeButton("Batal", null).show()
     }
+    private fun itemMenu(anchor: View, f: File) {
+        val menu = PopupMenu(this, anchor)
+        listOf("Salin alamat", "Ganti nama", "Hapus").forEachIndexed { i, name -> menu.menu.add(0, i, i, name) }
+        menu.setOnMenuItemClickListener {
+            when (it.itemId) {
+                0 -> {
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("path", guest(f)))
+                    toast("Disalin: " + guest(f))
+                }
+                1 -> rename(f)
+                else -> AlertDialog.Builder(this).setTitle(if (f.isDirectory) "Hapus folder beserta SEMUA isinya?" else "Hapus file?")
+                    .setMessage(guest(f) + "\n\nTidak bisa dibatalkan.")
+                    .setPositiveButton("Hapus") { _, _ -> remove(f) }.setNegativeButton("Batal", null).show()
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun under(child: File, parent: File) = child == parent || child.path.startsWith(parent.path + "/")
+
+    private fun rename(f: File) {
+        val name = input("Nama baru").apply { setText(f.name); setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("Ganti nama").setView(name).setPositiveButton("Simpan") { _, _ ->
+            val next = name.text.toString().trim()
+            val target = File(f.parentFile, next)
+            save()
+            if (next.isEmpty() || "/" in next || next == "." || next == ".." || target.exists() || !f.renameTo(target)) toast("Gagal: nama tidak valid / sudah ada")
+            else {
+                fun moved(x: File) = if (under(x, f)) File(target.path + x.path.removePrefix(f.path)) else x
+                for (i in opened.indices) opened[i] = moved(opened[i])
+                file = file?.let { moved(it) }
+                dir = moved(dir)
+                val kept = expanded.map { moved(it) }; expanded.clear(); expanded.addAll(kept)
+                refreshTabs(); listFiles()
+            }
+        }.setNegativeButton("Batal", null).show()
+    }
+
+    private fun erase(f: File): Boolean {
+        // symlink: hapus tautannya saja, jangan isi tujuannya
+        val link = f.canonicalFile != File(f.parentFile!!.canonicalFile, f.name)
+        if (!link && f.isDirectory) f.listFiles()?.forEach { erase(it) }
+        return f.delete()
+    }
+
+    private fun remove(f: File) {
+        save()
+        if (!erase(f)) toast("Sebagian gagal dihapus")
+        if (under(dir, f)) dir = f.parentFile!!
+        expanded.removeAll { under(it, f) }
+        opened.removeAll { !it.exists() }
+        if (file?.exists() == false) { dirty = false; load(opened.lastOrNull()) } else refreshTabs()
+        listFiles()
+    }
+
     private fun closeTab(f: File) {
         save()
         opened.remove(f)
