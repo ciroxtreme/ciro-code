@@ -130,8 +130,31 @@ class MainActivity : Activity() {
             quick("Jalankan", "Jalankan file yang sedang dibuka"), quick("Terapkan ke file", null))
         val send = iconButton("send") { ask(prompt) }.apply { setColorFilter(TEXT); background = round(GREEN) }
         val inputRow = line(prompt, send).apply { background = round(CARD) }
-        val agent = column(agentHead, scroll(chat), chips, FrameLayout(this).apply { setPadding(dp(10), dp(8), dp(10), 0); addView(inputRow) },
-            small("Agent minta izin dulu sebelum edit file & jalanin perintah.").apply { setGravity(17) })
+        val modeBar = LinearLayout(this).apply { setPadding(dp(10), 0, dp(10), dp(4)) }
+        val note = small("")
+        fun drawModes() {
+            val mode = prefs.getInt("mode", 0)
+            modeBar.removeAllViews()
+            listOf("Tanya", "Auto-edit", "Bebas").forEachIndexed { i, name ->
+                modeBar.addView(label(name, 13f, bold).apply {
+                    setGravity(17); setPadding(0, dp(9), 0, dp(9))
+                    if (i == mode) background = round(if (i == 2) Color.parseColor("#b62324") else CARD) else setTextColor(MUTED)
+                    setOnClickListener {
+                        fun choose() { prefs.edit().putInt("mode", i).apply(); drawModes() }
+                        if (i != 2 || mode == 2) choose() else AlertDialog.Builder(this@MainActivity).setTitle("Aktifkan mode Bebas?")
+                            .setMessage("AI akan menulis file dan menjalankan perintah tanpa bertanya, termasuk di /sdcard. File bisa terhapus permanen atau data terkirim keluar. Backup dulu yang penting.")
+                            .setPositiveButton("Aktifkan") { _, _ -> choose() }.setNegativeButton("Batal", null).show()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            note.text = listOf("Minta izin sebelum edit file dan jalanin perintah.", "File diedit otomatis, perintah tetap minta izin.",
+                "Semua jalan tanpa konfirmasi. Tekan Stop untuk berhenti.")[mode]
+        }
+        drawModes()
+        val stop = quick("■ Stop", "").apply { setOnClickListener { stopped = true; running?.destroy(); toast("Dihentikan") } }
+        chips.getChildAt(0).let { (it as LinearLayout).addView(stop, 0) }
+        val agent = column(agentHead, modeBar, scroll(chat), chips, FrameLayout(this).apply { setPadding(dp(10), dp(8), dp(10), 0); addView(inputRow) },
+            note.apply { setGravity(17) })
 
         editor = CodeEditor(this).apply {
             typeface = mono; textSize = 13f; setTextColor(TEXT); setHintTextColor(MUTED); hint = "Buka atau buat file dulu"
@@ -275,6 +298,7 @@ class MainActivity : Activity() {
 
     private fun shell(command: String, seconds: Int): Pair<Int, String> {
         val p = ubuntuProcess(this, command)
+        running = p
         val out = StringBuffer()
         val reader = thread(isDaemon = true) {
             runCatching {
@@ -540,7 +564,16 @@ class MainActivity : Activity() {
         return f
     }
 
+    @Volatile private var stopped = false
+    @Volatile private var running: Process? = null
+
     private fun allowed(title: String, detail: String): Boolean {
+        if (stopped) return false
+        val mode = prefs.getInt("mode", 0)
+        if (mode == 2 || (mode == 1 && title.startsWith("Tulis"))) {
+            runOnUiThread { append(chat, "⚡ ${if (title.startsWith("Tulis")) title.removeSuffix("?") else "$ " + detail}\n") }
+            return true
+        }
         val latch = CountDownLatch(1)
         var ok = false
         runOnUiThread {
@@ -570,6 +603,7 @@ class MainActivity : Activity() {
         "run_command" -> {
             val command = args.getString("command")
             if (!allowed("Jalankan perintah?", command)) "Ditolak oleh user" else {
+                running = null
                 val (code, text) = shell(command, 120)
                 runOnUiThread { append(chat, "$ $command\n${text.take(1000)}\n") }
                 "exit $code\n" + text.take(8000)
@@ -600,6 +634,7 @@ class MainActivity : Activity() {
         if (!url.startsWith("https://")) return toast("Base URL harus https")
         save()
         prompt.setText(""); prompt.isEnabled = false
+        stopped = false
         append(chat, "\nKamu: $q\n")
         val open = file?.let { "File yang sedang dibuka: ${it.relativeTo(root).path}." } ?: ""
         val user = JSONObject().put("role", "user").put("content", q)
@@ -616,7 +651,7 @@ class MainActivity : Activity() {
             val result = runCatching {
                 var answer: String? = null
                 var step = 0
-                while (answer == null && step++ < 8) {
+                while (answer == null && !stopped && step++ < 20) {
                     val reply = request(url, key, JSONObject().put("model", model).put("messages", messages).put("tools", tools))
                     messages.put(reply)
                     val calls = reply.optJSONArray("tool_calls")
@@ -626,12 +661,12 @@ class MainActivity : Activity() {
                         val f = call.getJSONObject("function")
                         val name = f.getString("name")
                         runOnUiThread { append(chat, "• $name\n") }
-                        val output = runCatching { execute(name, JSONObject(f.optString("arguments").ifBlank { "{}" })) }
+                        val output = if (stopped) "Dibatalkan user" else runCatching { execute(name, JSONObject(f.optString("arguments").ifBlank { "{}" })) }
                             .getOrElse { "Error: ${it.message}" }
                         messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", output.take(30000)))
                     }
                 }
-                answer ?: "Berhenti setelah 8 langkah. Ketik \"lanjut\" kalau perlu."
+                answer ?: if (stopped) "Dihentikan." else "Berhenti setelah 20 langkah. Ketik \"lanjut\" kalau perlu."
             }
             runOnUiThread {
                 prompt.isEnabled = true
