@@ -97,7 +97,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setHorizontallyScrolling(true)
         }
-        chat = output().apply { text = "Halo! Atur RouterAI lewat tombol ⚙, lalu tanya apa saja.\n" }
+        chat = output().apply { text = "Halo! Atur provider AI lewat tombol pengaturan, lalu tanya apa saja.\n" }
 
         searchBox = input("Cari file…").apply { setSingleLine(true) }
         searchBox.addTextChangedListener(watch { listFiles() })
@@ -232,7 +232,7 @@ class MainActivity : Activity() {
         if (i == 3) ubuntu.open()
         if (i == 4) refreshGit()
         if (i == 1) file?.let { if (!dirty && it.isFile && it.length() <= 500_000 && it.readText() != editor.text.toString()) load(it) }
-        if (i == 2) modelText.text = prefs.getString("model", "anthropic/claude-sonnet-5")!!.substringAfterLast('/') + "  ▾"
+        if (i == 2) showModel()
     }
 
     private val sdcard = File("/storage/emulated/0")
@@ -418,19 +418,102 @@ class MainActivity : Activity() {
         window.decorView.postDelayed({ ubuntu.send("$tool ${q(guest(f))}\r") }, 300)
     }
 
+    private val presets = listOf(
+        "RouterAI" to "https://routerai.ru/api/v1",
+        "OpenRouter" to "https://openrouter.ai/api/v1",
+        "OpenAI" to "https://api.openai.com/v1",
+        "Google Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai",
+        "Groq" to "https://api.groq.com/openai/v1",
+        "NVIDIA" to "https://integrate.api.nvidia.com/v1",
+        "Lainnya" to "https://")
+
+    private fun profile(name: String, url: String, key: String, model: String) =
+        JSONObject().put("name", name).put("url", url).put("key", key).put("model", model)
+
+    private fun providers(): JSONArray = prefs.getString("providers", null)?.let { JSONArray(it) }
+        ?: JSONArray().put(profile("RouterAI", prefs.getString("url", presets[0].second)!!,
+            prefs.getString("key", "")!!, prefs.getString("model", "anthropic/claude-sonnet-5")!!))
+
+    private fun activeIndex(list: JSONArray) = prefs.getInt("active", 0).coerceIn(0, list.length() - 1)
+    private fun active() = providers().let { it.getJSONObject(activeIndex(it)) }
+
+    private fun store(list: JSONArray, active: Int) {
+        prefs.edit().putString("providers", list.toString()).putInt("active", active).remove("key").apply()
+        showModel()
+    }
+
+    private fun showModel() {
+        val a = active()
+        modelText.text = a.getString("name") + " · " + a.getString("model").substringAfterLast('/') + "  ▾"
+    }
+
     private fun settings() {
-        val url = input("Base URL").apply { setText(prefs.getString("url", "https://routerai.ru/api/v1")) }
+        val list = providers()
+        val current = activeIndex(list)
+        val names = Array(list.length()) { n ->
+            val a = list.getJSONObject(n)
+            (if (n == current) "✓  " else "     ") + a.getString("name") + " · " + a.getString("model")
+        } + "＋  Tambah provider"
+        AlertDialog.Builder(this).setTitle("Pilih provider").setItems(names) { _, n ->
+            if (n < list.length()) editProvider(n)
+            else AlertDialog.Builder(this).setTitle("Provider baru").setItems(presets.map { it.first }.toTypedArray()) { _, k ->
+                editProvider(list.length(), presets[k].first, presets[k].second)
+            }.show()
+        }.show()
+    }
+
+    private fun editProvider(index: Int, newName: String = "", newUrl: String = "") {
+        val list = providers()
+        val old = list.optJSONObject(index)
+        val name = input("Nama").apply { setText(old?.getString("name") ?: newName) }
+        val url = input("Base URL").apply { setText(old?.getString("url") ?: newUrl) }
         val key = input("API key").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("key", ""))
+            setText(old?.getString("key") ?: "")
         }
-        val model = input("Model ID").apply { setText(prefs.getString("model", "anthropic/claude-sonnet-5")) }
-        AlertDialog.Builder(this).setTitle("RouterAI").setView(column(url, key, model))
-            .setPositiveButton("Simpan") { _, _ ->
-                prefs.edit().putString("url", url.text.toString().trim().trimEnd('/'))
-                    .putString("key", key.text.toString().trim())
-                    .putString("model", model.text.toString().trim()).apply()
-            }.show()
+        val model = input("Model ID").apply { setText(old?.getString("model") ?: "") }
+        val pick = action("refresh", "Ambil daftar model") {
+            fetchModels(url.text.toString().trim().trimEnd('/'), key.text.toString().trim()) { model.setText(it) }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(if (old == null) "Provider baru" else "Edit provider")
+            .setView(scroll(column(name, url, key, model, pick)))
+            .setPositiveButton("Pakai") { _, _ ->
+                list.put(index, profile(name.text.toString().trim().ifEmpty { "Provider" }, url.text.toString().trim().trimEnd('/'),
+                    key.text.toString().trim(), model.text.toString().trim()))
+                store(list, index)
+            }.setNegativeButton("Batal", null)
+        if (old != null && list.length() > 1) dialog.setNeutralButton("Hapus") { _, _ ->
+            val keep = activeIndex(list)
+            list.remove(index)
+            store(list, (if (keep > index) keep - 1 else keep).coerceIn(0, list.length() - 1))
+        }
+        dialog.show()
+    }
+
+    private fun fetchModels(url: String, key: String, chosen: (String) -> Unit) {
+        if (!url.startsWith("https://")) return toast("Base URL harus https")
+        toast("Mengambil daftar model…")
+        thread {
+            val result = runCatching {
+                val c = URL("$url/models").openConnection() as HttpURLConnection
+                c.connectTimeout = 20000; c.readTimeout = 60000
+                if (key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $key")
+                if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
+                val data = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("data")
+                List(data.length()) { data.getJSONObject(it).getString("id") }.sorted()
+            }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                result.onSuccess { ids ->
+                    val search = input("Cari model…")
+                    val rows = ArrayAdapter(this, android.R.layout.simple_list_item_1, ids.toMutableList())
+                    val listView = ListView(this).apply { adapter = rows }
+                    search.addTextChangedListener(watch { rows.filter.filter(search.text) })
+                    val picker = AlertDialog.Builder(this).setTitle("${ids.size} model").setView(column(search, listView)).show()
+                    listView.setOnItemClickListener { _, _, n, _ -> chosen(rows.getItem(n)!!); picker.dismiss() }
+                }.onFailure { toast("Gagal: ${it.message}. Isi Model ID manual.") }
+            }
+        }
     }
 
     private fun tool(name: String, desc: String, vararg params: String): JSONObject {
@@ -488,7 +571,7 @@ class MainActivity : Activity() {
     private fun request(url: String, key: String, body: JSONObject): JSONObject {
         val c = URL("$url/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"; c.doOutput = true
-        c.connectTimeout = 20000; c.readTimeout = 120000
+        c.connectTimeout = 20000; c.readTimeout = 300000
         c.setRequestProperty("Authorization", "Bearer $key")
         c.setRequestProperty("Content-Type", "application/json")
         c.outputStream.use { it.write(body.toString().toByteArray()) }
@@ -498,9 +581,10 @@ class MainActivity : Activity() {
 
     private fun ask(prompt: EditText) {
         val q = prompt.text.toString().trim()
-        val key = prefs.getString("key", "")!!
-        val url = prefs.getString("url", "https://routerai.ru/api/v1")!!
-        val model = prefs.getString("model", "anthropic/claude-sonnet-5")!!
+        val a = active()
+        val key = a.getString("key")
+        val url = a.getString("url")
+        val model = a.getString("model")
         if (q.isEmpty() || !prompt.isEnabled) return
         if (key.isEmpty()) return settings()
         if (!url.startsWith("https://")) return toast("Base URL harus https")
