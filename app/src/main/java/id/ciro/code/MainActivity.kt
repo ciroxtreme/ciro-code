@@ -43,7 +43,7 @@ private class CodeEditor(context: android.content.Context) : EditText(context) {
     override fun onSelectionChanged(a: Int, b: Int) { super.onSelectionChanged(a, b); onCursor?.invoke() }
     override fun onDraw(canvas: android.graphics.Canvas) {
         numbers.textSize = textSize * 0.9f; numbers.typeface = typeface
-        for (i in 0 until lineCount) canvas.drawText("${i + 1}", scrollX + gutter * 0.75f, (getLineBounds(i, null) - (lineHeight * 0.25f)), numbers)
+        for (i in 0 until lineCount) canvas.drawText("${i + 1}", scrollX + gutter * 0.75f, getLineBounds(i, null).toFloat(), numbers)
         super.onDraw(canvas)
     }
 }
@@ -56,14 +56,15 @@ class MainActivity : Activity() {
 
     private lateinit var fileList: LinearLayout
     private lateinit var editor: EditText
-    private lateinit var termOut: TextView
+    private lateinit var ubuntu: UbuntuPane
+    private lateinit var nav: LinearLayout
+    private lateinit var cursor: TextView
     private lateinit var chat: TextView
     private lateinit var pages: List<View>
     private val tabs = mutableListOf<TextView>()
     private lateinit var heading: TextView
     private val history = JSONArray()
     private var lastReply = ""
-    private var shell: Process? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -95,7 +96,6 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setHorizontallyScrolling(true)
         }
-        termOut = output().apply { typeface = Typeface.MONOSPACE }
         chat = output().apply { text = "Halo! Atur RouterAI lewat tombol ⚙, lalu tanya apa saja.\n" }
 
         searchBox = input("Cari file…").apply { setSingleLine(true) }
@@ -104,18 +104,16 @@ class MainActivity : Activity() {
         val explorer = line(small("EXPLORER").apply { typeface = bold }, iconButton("plus") { newEntry(false) },
             iconButton("files") { newEntry(true) }, iconButton("refresh") { listFiles() })
         val files = column(explorer, boxed(searchBox), scroll(fileList), pathText)
-        val cmd = input("ketik perintah…").apply {
-            typeface = mono; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
-            setOnEditorActionListener { _, _, _ -> run(text.toString()); setText(""); true }
-        }
-        termOut.typeface = mono; termOut.textSize = 13f; editor.typeface = mono
-        val term = column(scroll(termOut), boxed(cmd), bar(action("term", "Ubuntu", GREEN) { startActivity(android.content.Intent(this, LinuxActivity::class.java)) }, action("refresh", "Restart") { startShell() }, action("trash", "Bersihkan") { termOut.text = "" }))
+        ubuntu = UbuntuPane(this)
+        val termHead = line(small("TERMINAL · BASH · UBUNTU").apply { typeface = bold }, iconButton("refresh") { ubuntu.restart() })
+        val term = column(termHead)
+        term.addView(ubuntu.view, LinearLayout.LayoutParams(-1, 0, 1f))
         val prompt = input("Suruh agent ngapain?")
         fun quick(s: String, q: String?) = label(s, 13f, bold).apply {
             background = round(CARD); setPadding(dp(14), dp(9), dp(14), dp(9))
             setOnClickListener { if (q == null) applyReply() else { prompt.setText(q); ask(prompt) } }
         }
-        modelText = label("", 13f, bold).apply { background = round(CARD); setPadding(dp(12), dp(9), dp(12), dp(9)); setSingleLine(true); setOnClickListener { settings() } }
+        modelText = label("", 13f, bold).apply { background = round(CARD); setPadding(dp(12), dp(9), dp(12), dp(9)); setSingleLine(true); setEllipsize(android.text.TextUtils.TruncateAt.END); setOnClickListener { settings() } }
         val agentHead = line(label("Agent\nbaca, edit & jalanin kode", 13f, bold), modelText)
         val chips = strip(quick("Jelasin file ini", "Jelaskan file yang sedang dibuka"), quick("Cari bug", "Cari bug di file yang sedang dibuka"),
             quick("Jalankan", "Jalankan file yang sedang dibuka"), quick("Terapkan ke file", null))
@@ -144,7 +142,8 @@ class MainActivity : Activity() {
         pages = listOf(files, code, agent, term)
         val body = FrameLayout(this).apply { pages.forEach { addView(it, -1, -1) } }
         heading = label("ciro-code", 17f, bold)
-        status = small("").apply { setBackgroundColor(GREEN); setTextColor(TEXT); typeface = bold }
+        status = small("").apply { setTextColor(TEXT); typeface = bold }
+        cursor = small("").apply { setTextColor(TEXT); typeface = bold }
         val header = LinearLayout(this).apply {
             setBackgroundColor(PANEL); setGravity(16); setPadding(dp(12), dp(8), dp(12), dp(8))
             addView(ImageView(context).apply { setImageResource(res("app")); clipToOutline = true; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(GREEN, BLUE)).apply { setCornerRadius(dp(10).toFloat()) }; setImageResource(res("ic_code")); setPadding(dp(6), dp(6), dp(6), dp(6)) }, dp(34), dp(34))
@@ -153,7 +152,7 @@ class MainActivity : Activity() {
             addView(iconButton("gear") { settings() }, dp(44), dp(44))
             addView(action("play", "Run", GREEN) { runFile() }, -2, dp(40))
         }
-        val nav = bar(*listOf("Files" to "files", "Code" to "code", "Agent" to "bot", "Terminal" to "term").mapIndexed { i, item ->
+        nav = bar(*listOf("Files" to "files", "Code" to "code", "Agent" to "bot", "Terminal" to "term").mapIndexed { i, item ->
             label(item.first, 11f, bold).apply {
                 setGravity(17); setPadding(0, dp(6), 0, dp(4)); setOnClickListener { show(i) }
                 setCompoundDrawablesWithIntrinsicBounds(0, res("ic_" + item.second), 0, 0)
@@ -162,9 +161,14 @@ class MainActivity : Activity() {
         }.toTypedArray())
         setContentView(column().apply {
             setBackgroundColor(BG)
-            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(status); addView(nav)
+            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(LinearLayout(context).apply { setBackgroundColor(GREEN); addView(status, LinearLayout.LayoutParams(0, -2, 1f)); addView(cursor) }); addView(nav)
         })
-        startShell(); listFiles(); refreshTabs(); show(0)
+        window.decorView.viewTreeObserver.addOnGlobalLayoutListener {
+            val r = android.graphics.Rect(); window.decorView.getWindowVisibleDisplayFrame(r)
+            val want = if (r.height() < window.decorView.height * 0.75) View.GONE else View.VISIBLE
+            if (nav.visibility != want) nav.visibility = want
+        }
+        listFiles(); refreshTabs(); show(0)
     }
 
     private fun column(vararg children: View) = LinearLayout(this).apply {
@@ -214,6 +218,7 @@ class MainActivity : Activity() {
         pages.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
         tabs.forEachIndexed { n, b -> tint(b, if (n == i) GREEN else MUTED) }
         if (i == 0) listFiles()
+        if (i == 3) ubuntu.open()
         if (i == 2) modelText.text = prefs.getString("model", "anthropic/claude-sonnet-5")!!.substringAfterLast('/') + "  ▾"
     }
 
@@ -283,7 +288,8 @@ class MainActivity : Activity() {
         val at = maxOf(0, editor.selectionStart)
         val row = (editor.layout?.getLineForOffset(at) ?: 0)
         val col = at - (editor.layout?.getLineStart(row) ?: 0)
-        status.text = "HP lokal    ${if (dirty) "Belum disimpan" else "Tersimpan"}    Ln ${row + 1}, Col ${col + 1}"
+        status.text = "HP lokal    ${if (dirty) "Belum disimpan" else "Tersimpan"}"
+        cursor.text = "Ln ${row + 1}, Col ${col + 1}"
     }
     private fun highlight(text: Editable) {
         text.getSpans(0, text.length, ForegroundColorSpan::class.java).forEach { text.removeSpan(it) }
@@ -308,36 +314,13 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun startShell() {
-        shell?.destroy()
-        val p = ProcessBuilder("/system/bin/sh").directory(root).redirectErrorStream(true).start()
-        shell = p
-        append(termOut, "[shell HP siap · ${root.name}]\n")
-        thread {
-            val buf = CharArray(2048)
-            val reader = p.inputStream.reader()
-            try {
-                while (true) {
-                    val n = reader.read(buf); if (n < 0) break
-                    val s = String(buf, 0, n)
-                    runOnUiThread {
-                        append(termOut, s)
-                        if (termOut.length() > 20000) termOut.text = termOut.text.takeLast(10000)
-                    }
-                }
-            } catch (_: java.io.IOException) { }
-        }
-    }
-    private fun run(command: String) {
-        append(termOut, "$ $command\n")
-        try { shell!!.outputStream.apply { write("$command\n".toByteArray()); flush() } }
-        catch (_: java.io.IOException) { startShell() }
-    }
     private fun runFile() {
         val f = file ?: return toast("Belum ada file")
         save()
-        if (f.extension != "sh") return toast("Run baru mendukung file .sh")
-        show(3); run("sh '" + f.absolutePath.replace("'", "'\\''") + "'")
+        val tool = mapOf("sh" to "bash", "js" to "node", "py" to "python3")[f.extension] ?: return toast("Run mendukung .sh, .js, .py")
+        show(3)
+        val rel = f.relativeTo(root).path.replace("'", "'\\''")
+        window.decorView.postDelayed({ ubuntu.send("cd /root/workspace && $tool './$rel'\r") }, 300)
     }
 
     private fun settings() {
@@ -412,7 +395,7 @@ class MainActivity : Activity() {
                 val done = !reader.isAlive
                 if (!done) p.destroy()
                 val text = out.toString()
-                runOnUiThread { append(termOut, "[agent] $ $command\n$text\n") }
+                runOnUiThread { append(chat, "$ $command\n${text.take(1000)}\n") }
                 (if (done) "exit ${p.waitFor()}" else "timeout 30 detik") + "\n" + text
             }
         }
@@ -493,5 +476,4 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() { if (::editor.isInitialized) save(); super.onPause() }
-    override fun onDestroy() { shell?.destroy(); super.onDestroy() }
 }

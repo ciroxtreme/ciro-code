@@ -48,40 +48,54 @@ private object Client : TerminalSessionClient {
     override fun logStackTrace(tag: String?, e: Exception?) {}
 }
 
-class LinuxActivity : Activity(), TerminalViewClient {
+class UbuntuPane(private val host: Activity) : TerminalViewClient {
     private lateinit var term: TerminalView
     private lateinit var status: TextView
     private var ctrl = false
     private var size = 30
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    lateinit var view: LinearLayout
+    private var preparing = false
+
+    init { build() }
+
+    private fun build() = with(host) {
         size = (13 * resources.displayMetrics.scaledDensity).toInt()
-        status = TextView(this).apply { setTextColor(Color.WHITE); setPadding(24, 16, 24, 16) }
+        status = TextView(this).apply { setTextColor(Color.parseColor("#8b98ad")); setPadding(24, 4, 24, 4) }
         term = TerminalView(this, null).apply {
-            setTerminalViewClient(this@LinuxActivity); setTextSize(size)
+            setTerminalViewClient(this@UbuntuPane); setTextSize(size)
             setTypeface(Typeface.createFromAsset(assets, "mono.ttf"))
-            isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
+            isFocusable = true; isFocusableInTouchMode = true
         }
         val keys = LinearLayout(this)
         fun key(label: String, tap: () -> Unit) = keys.addView(Button(this).apply {
-            text = label; typeface = Typeface.createFromAsset(assets, "mono.ttf"); setAllCaps(false); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        fun send(s: String) { Client.session?.write(s) }
+            text = label; typeface = Typeface.createFromAsset(assets, "mono.ttf"); setAllCaps(false)
+            setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#1a2231")); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
         key("ESC") { send("\u001b") }; key("TAB") { send("\t") }
         key("CTRL") { ctrl = !ctrl; status.text = if (ctrl) "CTRL aktif" else "" }
         key("←") { send("\u001b[D") }; key("↑") { send("\u001b[A") }; key("↓") { send("\u001b[B") }; key("→") { send("\u001b[C") }
-        setContentView(LinearLayout(this).apply {
+        view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK)
             addView(status); addView(term, LinearLayout.LayoutParams(-1, 0, 1f)); addView(keys)
-        })
+        }
         Client.view = term
-        askStorage()
-        val old = Client.session
-        if (old != null) term.attachSession(old) else prepare()
     }
 
-    private fun askStorage() {
+    fun send(s: String) { Client.session?.write(s) }
+
+    fun open() {
+        val old = Client.session
+        if (old != null) { term.attachSession(old); term.onScreenUpdated() }
+        else if (!preparing) { host.askStorage(); prepare() }
+    }
+
+    fun restart() {
+        Client.session?.finishIfRunning(); Client.session = null
+        open()
+    }
+
+    private fun Activity.askStorage() {
         if (android.os.Build.VERSION.SDK_INT < 30) {
             val p = "android.permission.WRITE_EXTERNAL_STORAGE"
             if (checkSelfPermission(p) != 0) requestPermissions(arrayOf(p, "android.permission.READ_EXTERNAL_STORAGE"), 1)
@@ -96,8 +110,9 @@ class LinuxActivity : Activity(), TerminalViewClient {
     }
 
     private fun prepare() {
+        preparing = true
         status.text = "Menyiapkan…"
-        thread {
+        thread { with(host) {
             val result = runCatching {
                 val tools = File(filesDir, "proot").apply { mkdirs() }
                 assets.list("proot")!!.forEach { name ->
@@ -129,12 +144,13 @@ class LinuxActivity : Activity(), TerminalViewClient {
                 File(filesDir, "start.sh").apply { writeText(script(tools, rootfs, archive, workspace)) }
             }
             runOnUiThread {
-                result.onSuccess { start(it) }.onFailure { status.text = "Gagal: ${it.message}. Kembali lalu coba lagi." }
+                preparing = false
+                result.onSuccess { start(it) }.onFailure { status.text = "Gagal: ${it.message}. Tekan muat ulang." }
             }
-        }
+        } }
     }
 
-    private fun script(tools: File, rootfs: File, archive: File, workspace: File): String {
+    private fun Activity.script(tools: File, rootfs: File, archive: File, workspace: File): String {
         val tmp = File(cacheDir, "proot").apply { mkdirs() }
         val r = rootfs.path
         return """
@@ -154,7 +170,7 @@ exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys
 """
     }
 
-    private fun start(script: File) {
+    private fun start(script: File) = with(host) {
         status.text = ""
         val env = System.getenv().map { "${it.key}=${it.value}" }.toTypedArray()
         val session = TerminalSession("/system/bin/sh", filesDir.path, arrayOf("sh", script.path), env, 3000, Client)
@@ -163,18 +179,16 @@ exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys
         term.requestFocus()
     }
 
-    override fun onDestroy() { if (Client.view === term) Client.view = null; super.onDestroy() }
-
     override fun onSingleTapUp(e: MotionEvent) {
         term.requestFocus()
-        getSystemService(InputMethodManager::class.java).showSoftInput(term, 0)
+        host.getSystemService(InputMethodManager::class.java).showSoftInput(term, 0)
     }
     override fun onScale(scale: Float): Float {
         if (scale < 0.9f || scale > 1.1f) { size = (size + if (scale > 1f) 2 else -2).coerceIn(16, 72); term.setTextSize(size); return 1f }
         return scale
     }
     override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) { Client.session = null; finish(); return true }
+        if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) { Client.session = null; open(); return true }
         return false
     }
     override fun readControlKey(): Boolean { val c = ctrl; if (c) { ctrl = false; status.text = "" }; return c }
