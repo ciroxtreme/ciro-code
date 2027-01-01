@@ -371,14 +371,24 @@ class MainActivity : Activity() {
     private fun refreshTabs() {
         fileTabs.removeAllViews()
         opened.forEach { f ->
-            fileTabs.addView(label(f.name + "   ×", 13f, bold).apply {
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                if (f == file) setBackgroundColor(BG) else setTextColor(MUTED)
+            val tab = LinearLayout(this).apply { setGravity(16); if (f == file) setBackgroundColor(BG) }
+            tab.addView(label(f.name, 13f, bold).apply {
+                setPadding(dp(16), dp(12), dp(6), dp(12))
+                if (f != file) setTextColor(MUTED)
                 setOnClickListener { if (f != file) { save(); load(f) } }
-                setOnLongClickListener { save(); opened.remove(f); load(if (f == file) opened.lastOrNull() else file); true }
             })
+            tab.addView(label("×", 18f, ui).apply {
+                setTextColor(MUTED); setGravity(17); setPadding(dp(10), dp(8), dp(14), dp(8)); minWidth = dp(44)
+                setOnClickListener { closeTab(f) }
+            })
+            fileTabs.addView(tab)
         }
         crumb.text = file?.let { guest(it).removePrefix("/root/").replace("/", " › ") } ?: ""
+    }
+    private fun closeTab(f: File) {
+        save()
+        opened.remove(f)
+        load(if (f == file) opened.lastOrNull() else file)
     }
     private fun updateStatus() {
         val at = maxOf(0, editor.selectionStart)
