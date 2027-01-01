@@ -74,14 +74,23 @@ class UbuntuPane(private val host: Activity) : TerminalViewClient {
             setTypeface(Typeface.createFromAsset(assets, "mono.ttf"))
             isFocusable = true; isFocusableInTouchMode = true
         }
-        val keys = LinearLayout(this)
-        fun key(label: String, tap: () -> Unit) = keys.addView(Button(this).apply {
+        val keys = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var row = LinearLayout(this)
+        fun newRow() { row = LinearLayout(this); keys.addView(row) }
+        fun key(label: String, tap: () -> Unit) = Button(this).apply {
             text = label; typeface = Typeface.createFromAsset(assets, "mono.ttf"); setAllCaps(false)
             setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#1a2231")); setPadding(0, 0, 0, 0); setOnClickListener { tap() }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-        key("ESC") { send("\u001b") }; key("TAB") { send("\t") }
-        key("CTRL") { ctrl = !ctrl; status.text = if (ctrl) "CTRL aktif" else "" }
-        key("←") { send("\u001b[D") }; key("↑") { send("\u001b[A") }; key("↓") { send("\u001b[B") }; key("→") { send("\u001b[C") }
+            row.addView(this, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+        }
+        newRow()
+        key("ESC") { send("\u001b"); release() }
+        key("TAB") { send(if (shift) "\u001b[Z" else "\t"); release() }
+        ctrlKey = key("CTRL") { ctrl = !ctrl; mark() }
+        altKey = key("ALT") { alt = !alt; mark() }
+        shiftKey = key("SHIFT") { shift = !shift; mark() }
+        newRow()
+        key("HOME") { arrow('H') }; key("END") { arrow('F') }
+        key("←") { arrow('D') }; key("↑") { arrow('A') }; key("↓") { arrow('B') }; key("→") { arrow('C') }
         view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK)
             addView(status); addView(term, LinearLayout.LayoutParams(-1, 0, 1f)); addView(keys)
@@ -90,6 +99,24 @@ class UbuntuPane(private val host: Activity) : TerminalViewClient {
     }
 
     fun send(s: String) { Client.session?.write(s) }
+
+    private var alt = false
+    private var shift = false
+    private lateinit var ctrlKey: Button
+    private lateinit var altKey: Button
+    private lateinit var shiftKey: Button
+
+    private fun mark() {
+        listOf(ctrlKey to ctrl, altKey to alt, shiftKey to shift).forEach { (button, on) ->
+            button.setBackgroundColor(Color.parseColor(if (on) "#2ea043" else "#1a2231"))
+        }
+    }
+    private fun release() { ctrl = false; alt = false; shift = false; mark() }
+    private fun arrow(code: Char) {
+        val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+        send(if (mod == 1) "\u001b[$code" else "\u001b[1;$mod$code")
+        release()
+    }
 
     fun open() {
         val old = Client.session
@@ -204,9 +231,9 @@ exec "${'$'}P" --kill-on-exit --link2symlink -0 -r '$r' -b /dev -b /proc -b /sys
         if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) { Client.session = null; open(); return true }
         return false
     }
-    override fun readControlKey(): Boolean { val c = ctrl; if (c) { ctrl = false; status.text = "" }; return c }
-    override fun readAltKey() = false
-    override fun readShiftKey() = false
+    override fun readControlKey(): Boolean { val c = ctrl; if (c) { ctrl = false; mark() }; return c }
+    override fun readAltKey(): Boolean { val a = alt; if (a) { alt = false; mark() }; return a }
+    override fun readShiftKey(): Boolean { val v = shift; if (v) { shift = false; mark() }; return v }
     override fun readFnKey() = false
     override fun shouldBackButtonBeMappedToEscape() = false
     override fun shouldEnforceCharBasedInput() = true
