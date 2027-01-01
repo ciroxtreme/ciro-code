@@ -6,6 +6,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
 import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -25,6 +28,25 @@ private val MUTED = Color.parseColor("#8b98ad")
 private val CARD = Color.parseColor("#1a2231")
 private val BLUE = Color.parseColor("#58a6ff")
 private val GREEN = Color.parseColor("#2ea043")
+
+private val SYNTAX = listOf(
+    Regex("\\b(fun|val|var|class|data|enum|function|const|let|return|if|else|for|while|import|package|private|def|new|true|false|null)\\b") to Color.parseColor("#ff7b72"),
+    Regex("\\b([A-Z][A-Za-z0-9_]*|\\d+)\\b") to Color.parseColor("#ffa657"),
+    Regex("\"[^\"\\n]*\"|'[^'\\n]*'|`[^`]*`") to Color.parseColor("#a5d6ff"),
+    Regex("(?m)(//|^\\s*#).*$") to Color.parseColor("#8b98ad"))
+
+private class CodeEditor(context: android.content.Context) : EditText(context) {
+    var onCursor: (() -> Unit)? = null
+    private val numbers = android.graphics.Paint(1).apply { color = Color.parseColor("#3d4a61"); textAlign = android.graphics.Paint.Align.RIGHT }
+    private val gutter = (44 * resources.displayMetrics.density).toInt()
+    init { setPadding(gutter, 12, 12, 12) }
+    override fun onSelectionChanged(a: Int, b: Int) { super.onSelectionChanged(a, b); onCursor?.invoke() }
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        numbers.textSize = textSize * 0.9f; numbers.typeface = typeface
+        for (i in 0 until lineCount) canvas.drawText("${i + 1}", scrollX + gutter * 0.75f, (getLineBounds(i, null) - (lineHeight * 0.25f)), numbers)
+        super.onDraw(canvas)
+    }
+}
 
 class MainActivity : Activity() {
     private val root by lazy { File(filesDir, "workspace").apply { mkdirs() } }
@@ -76,7 +98,12 @@ class MainActivity : Activity() {
         termOut = output().apply { typeface = Typeface.MONOSPACE }
         chat = output().apply { text = "Halo! Atur RouterAI lewat tombol ⚙, lalu tanya apa saja.\n" }
 
-        val files = column(bar(action("plus", "File baru") { newEntry(false) }, action("files", "Folder baru") { newEntry(true) }), scroll(fileList))
+        searchBox = input("Cari file…").apply { setSingleLine(true) }
+        searchBox.addTextChangedListener(watch { listFiles() })
+        pathText = small("")
+        val explorer = line(small("EXPLORER").apply { typeface = bold }, iconButton("plus") { newEntry(false) },
+            iconButton("files") { newEntry(true) }, iconButton("refresh") { listFiles() })
+        val files = column(explorer, boxed(searchBox), scroll(fileList), pathText)
         val cmd = input("ketik perintah…").apply {
             typeface = mono; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, _, _ -> run(text.toString()); setText(""); true }
@@ -84,16 +111,43 @@ class MainActivity : Activity() {
         termOut.typeface = mono; termOut.textSize = 13f; editor.typeface = mono
         val term = column(scroll(termOut), boxed(cmd), bar(action("term", "Ubuntu", GREEN) { startActivity(android.content.Intent(this, LinuxActivity::class.java)) }, action("refresh", "Restart") { startShell() }, action("trash", "Bersihkan") { termOut.text = "" }))
         val prompt = input("Suruh agent ngapain?")
-        val agent = column(scroll(chat), boxed(prompt), bar(
-            action("send", "Kirim", GREEN) { ask(prompt) },
-            action("check", "Terapkan ke file") { applyReply() }))
+        fun quick(s: String, q: String?) = label(s, 13f, bold).apply {
+            background = round(CARD); setPadding(dp(14), dp(9), dp(14), dp(9))
+            setOnClickListener { if (q == null) applyReply() else { prompt.setText(q); ask(prompt) } }
+        }
+        modelText = label("", 13f, bold).apply { background = round(CARD); setPadding(dp(12), dp(9), dp(12), dp(9)); setSingleLine(true); setOnClickListener { settings() } }
+        val agentHead = line(label("Agent\nbaca, edit & jalanin kode", 13f, bold), modelText)
+        val chips = strip(quick("Jelasin file ini", "Jelaskan file yang sedang dibuka"), quick("Cari bug", "Cari bug di file yang sedang dibuka"),
+            quick("Jalankan", "Jalankan file yang sedang dibuka"), quick("Terapkan ke file", null))
+        val send = iconButton("send") { ask(prompt) }.apply { setColorFilter(TEXT); background = round(GREEN) }
+        val inputRow = line(prompt, send).apply { background = round(CARD) }
+        val agent = column(agentHead, scroll(chat), chips, FrameLayout(this).apply { setPadding(dp(10), dp(8), dp(10), 0); addView(inputRow) },
+            small("Agent minta izin dulu sebelum edit file & jalanin perintah.").apply { setGravity(17) })
 
-        pages = listOf(files, editor, agent, term)
+        editor = CodeEditor(this).apply {
+            typeface = mono; textSize = 13f; setTextColor(TEXT); setHintTextColor(MUTED); hint = "Buka atau buat file dulu"
+            background = null; setGravity(48); setHorizontallyScrolling(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            onCursor = { updateStatus() }
+        }
+        editor.addTextChangedListener(watch { dirty = true; highlight(editor.text); updateStatus() })
+        fileTabs = LinearLayout(this)
+        crumb = small("")
+        val symbols = strip(*listOf("Tab", "{", "}", "(", ")", "[", "]", ";", "=", "\"", "<", ">").map { k ->
+            label(k, 15f, mono).apply {
+                background = round(CARD); setGravity(17); minWidth = dp(44); setPadding(dp(10), dp(9), dp(10), dp(9))
+                setOnClickListener { editor.text.replace(minOf(editor.selectionStart, editor.selectionEnd), maxOf(editor.selectionStart, editor.selectionEnd), if (k == "Tab") "    " else k) }
+            }
+        }.toTypedArray())
+        val code = column(HorizontalScrollView(this).apply { setBackgroundColor(PANEL); addView(fileTabs) }, crumb)
+        code.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f)); code.addView(symbols)
+        pages = listOf(files, code, agent, term)
         val body = FrameLayout(this).apply { pages.forEach { addView(it, -1, -1) } }
         heading = label("ciro-code", 17f, bold)
+        status = small("").apply { setBackgroundColor(GREEN); setTextColor(TEXT); typeface = bold }
         val header = LinearLayout(this).apply {
             setBackgroundColor(PANEL); setGravity(16); setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(ImageView(context).apply { setImageResource(res("app")); clipToOutline = true; background = round(GREEN) }, dp(34), dp(34))
+            addView(ImageView(context).apply { setImageResource(res("app")); clipToOutline = true; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(GREEN, BLUE)).apply { setCornerRadius(dp(10).toFloat()) }; setImageResource(res("ic_code")); setPadding(dp(6), dp(6), dp(6), dp(6)) }, dp(34), dp(34))
             addView(heading.apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(iconButton("save") { save(); toast("Tersimpan") }, dp(44), dp(44))
             addView(iconButton("gear") { settings() }, dp(44), dp(44))
@@ -108,9 +162,9 @@ class MainActivity : Activity() {
         }.toTypedArray())
         setContentView(column().apply {
             setBackgroundColor(BG)
-            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(nav)
+            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(status); addView(nav)
         })
-        startShell(); listFiles(); show(0)
+        startShell(); listFiles(); refreshTabs(); show(0)
     }
 
     private fun column(vararg children: View) = LinearLayout(this).apply {
@@ -160,6 +214,7 @@ class MainActivity : Activity() {
         pages.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
         tabs.forEachIndexed { n, b -> tint(b, if (n == i) GREEN else MUTED) }
         if (i == 0) listFiles()
+        if (i == 2) modelText.text = prefs.getString("model", "anthropic/claude-sonnet-5")!!.substringAfterLast('/') + "  ▾"
     }
 
     private fun listFiles() {
@@ -171,17 +226,78 @@ class MainActivity : Activity() {
             setOnClickListener { onTap() }
         })
         if (dir != root) item("..", "up", MUTED) { dir = dir.parentFile!!; listFiles() }
-        dir.listFiles().orEmpty().sortedWith(compareBy({ !it.isDirectory }, { it.name })).forEach { f ->
+        pathText.text = "●  Penyimpanan aplikasi · /" + dir.relativeTo(root.parentFile!!).path
+        dir.listFiles().orEmpty().filter { it.name.contains(searchBox.text.toString(), true) }.sortedWith(compareBy({ !it.isDirectory }, { it.name })).forEach { f ->
             item(f.name, if (f.isDirectory) "files" else "file", if (f.isDirectory) BLUE else MUTED) {
                 if (f.isDirectory) { dir = f; listFiles() } else open(f)
             }
         }
     }
+    private val opened = mutableListOf<File>()
+    private var dirty = false
+    private lateinit var searchBox: EditText
+    private lateinit var pathText: TextView
+    private lateinit var status: TextView
+    private lateinit var crumb: TextView
+    private lateinit var modelText: TextView
+    private lateinit var fileTabs: LinearLayout
+
+    private fun small(s: String) = label(s, 12f, ui).apply { setTextColor(MUTED); setPadding(dp(14), dp(6), dp(14), dp(6)) }
+    private fun line(first: View, vararg rest: View) = LinearLayout(this).apply {
+        setGravity(16); setPadding(dp(4), dp(2), dp(4), dp(2))
+        addView(first, LinearLayout.LayoutParams(0, -2, 1f))
+        rest.forEach { if (it is ImageView) addView(it, dp(42), dp(42)) else addView(it, LinearLayout.LayoutParams(dp(170), -2)) }
+        first.setPadding(dp(10), dp(8), dp(8), dp(8))
+    }
+    private fun strip(vararg items: View) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(LinearLayout(context).apply {
+            setPadding(dp(6), dp(6), dp(6), 0)
+            items.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) }) }
+        })
+    }
+    private fun watch(changed: () -> Unit) = object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun afterTextChanged(s: Editable?) = changed()
+    }
+    private fun load(f: File?) {
+        file = f
+        if (f != null && f !in opened) opened.add(f)
+        editor.setText(f?.readText() ?: "")
+        dirty = false; refreshTabs(); updateStatus()
+    }
+    private fun refreshTabs() {
+        fileTabs.removeAllViews()
+        opened.forEach { f ->
+            fileTabs.addView(label(f.name + "   ×", 13f, bold).apply {
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                if (f == file) setBackgroundColor(BG) else setTextColor(MUTED)
+                setOnClickListener { if (f != file) { save(); load(f) } }
+                setOnLongClickListener { save(); opened.remove(f); load(if (f == file) opened.lastOrNull() else file); true }
+            })
+        }
+        crumb.text = file?.relativeTo(root)?.path?.replace("/", " › ") ?: ""
+    }
+    private fun updateStatus() {
+        val at = maxOf(0, editor.selectionStart)
+        val row = (editor.layout?.getLineForOffset(at) ?: 0)
+        val col = at - (editor.layout?.getLineStart(row) ?: 0)
+        status.text = "HP lokal    ${if (dirty) "Belum disimpan" else "Tersimpan"}    Ln ${row + 1}, Col ${col + 1}"
+    }
+    private fun highlight(text: Editable) {
+        text.getSpans(0, text.length, ForegroundColorSpan::class.java).forEach { text.removeSpan(it) }
+        if (text.length > 20000) return
+        SYNTAX.forEach { (regex, color) ->
+            regex.findAll(text).forEach { text.setSpan(ForegroundColorSpan(color), it.range.first, it.range.last + 1, 33) }
+        }
+    }
+
     private fun open(f: File) {
         if (f.length() > 500_000) return toast("File terlalu besar")
-        save(); file = f; heading.text = f.name; editor.setText(f.readText()); show(1)
+        save(); load(f); show(1)
     }
-    private fun save() { file?.writeText(editor.text.toString()) }
+    private fun save() { file?.writeText(editor.text.toString()); dirty = false; if (::status.isInitialized) updateStatus() }
     private fun newEntry(folder: Boolean) {
         val name = input("nama")
         AlertDialog.Builder(this).setTitle(if (folder) "Folder baru" else "File baru").setView(name)
