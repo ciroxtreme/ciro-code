@@ -19,16 +19,24 @@ jobs:
             echo "ERROR: DEBUG_KEYSTORE_BASE64 secret is missing!"
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:|Valid from:"
+          echo "$KEYSTORE_B64" | base64 -d > debug.keystore
+          KEY_FP=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F'SHA256: ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2)}')
+          echo "KEYSTORE_SHA256=$KEY_FP" >> "$GITHUB_ENV"
+          echo "Expected signing SHA256: $KEY_FP"
       - run: bash proot.sh
       - run: gradle assembleDebug
       - name: Verify APK signing certificate
         run: |
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
-          "$APKSIGNER" verify --print-certs "$APK"
+          OUT=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$OUT"
+          ACTUAL_FP=$(echo "$OUT" | awk '/SHA-256 digest:/{print tolower($NF); exit}')
+          if [ "$ACTUAL_FP" != "$KEYSTORE_SHA256" ]; then
+            echo "ERROR: APK digest ($ACTUAL_FP) != expected keystore ($KEYSTORE_SHA256)"
+            exit 1
+          fi
+          echo "OK: APK signed with persistent keystore!"
       - name: Upload APK to Release (bypass artifact quota)
         env:
           GH_TOKEN: ${{ github.token }}
