@@ -30,14 +30,29 @@ private val BLUE = Color.parseColor("#58a6ff")
 private val GREEN = Color.parseColor("#2ea043")
 
 private const val GIT = "git -c safe.directory='*'"
-private val SYNTAX = listOf(
-    Regex("\\b(fun|val|var|class|data|enum|function|const|let|return|if|else|for|while|import|package|private|def|new|true|false|null)\\b") to Color.parseColor("#ff7b72"),
-    Regex("\\b([A-Z][A-Za-z0-9_]*|\\d+)\\b") to Color.parseColor("#ffa657"),
-    Regex("\"[^\"\\n]*\"|'[^'\\n]*'|`[^`]*`") to Color.parseColor("#a5d6ff"),
-    Regex("(?m)(//|^\\s*#).*$") to Color.parseColor("#8b98ad"))
+private fun paint(pattern: String, color: String) = Regex(pattern) to Color.parseColor(color)
+private val STRINGS = paint("\"(\\\\.|[^\"\\\\\\n])*\"|'(\\\\.|[^'\\\\\\n])*'|`[^`]*`", "#a5d6ff")
+private val NUMBERS = paint("#[0-9a-fA-F]{3,8}\\b|\\b\\d+(\\.\\d+)?(px|em|rem|%|vh|vw|s|ms)?", "#ffa657")
+private val SLASH = paint("(?m)(?<![:\"'])//.*$|/\\*[\\s\\S]*?\\*/", "#8b98ad")
+private val HASH = paint("(?m)(^|\\s)#.*$", "#8b98ad")
+private val CODE = paint("\\b(fun|val|var|class|data|enum|function|const|let|return|if|else|elif|fi|then|for|while|do|done|import|from|package|private|public|def|new|try|catch|async|await|export|echo|true|false|null|None|True|False)\\b", "#ff7b72")
+private val CALLS = paint("\\b[A-Za-z_]\\w*(?=\\()", "#d2a8ff")
+private val CSS = listOf(paint("[.#][A-Za-z_][\\w-]*(?=[^;{}]*\\{)", "#7ee787"), paint("(--)?[a-zA-Z-]+(?=\\s*:)", "#79c0ff"), NUMBERS, STRINGS, paint("/\\*[\\s\\S]*?\\*/", "#8b98ad"))
+
+private fun rules(ext: String) = when (ext) {
+    "json" -> listOf(NUMBERS, paint("\\b(true|false|null)\\b", "#ff7b72"), STRINGS, paint("\"(\\\\.|[^\"\\\\\\n])*\"(?=\\s*:)", "#79c0ff"))
+    "css" -> CSS
+    "html", "htm", "xml", "svg" -> CSS + listOf(paint("</?[A-Za-z][\\w:-]*|/?>|<!DOCTYPE", "#7ee787"),
+        paint("\\b[\\w-]+(?==[\"'])", "#79c0ff"), paint("<!--[\\s\\S]*?-->", "#8b98ad"))
+    "py", "sh", "yml", "yaml", "toml" -> listOf(CODE, CALLS, NUMBERS, STRINGS, HASH)
+    "md", "txt" -> listOf(paint("(?m)^#+ .*$", "#79c0ff"), paint("`[^`]*`", "#a5d6ff"))
+    else -> listOf(CODE, CALLS, NUMBERS, STRINGS, SLASH)
+}
 
 private class CodeEditor(context: android.content.Context) : EditText(context) {
     var onCursor: (() -> Unit)? = null
+    var errorLine = 0
+        set(value) { field = value; invalidate() }
     private val numbers = android.graphics.Paint(1).apply { color = Color.parseColor("#3d4a61"); textAlign = android.graphics.Paint.Align.RIGHT }
     private val gutter = (44 * resources.displayMetrics.density).toInt()
     init { setPadding(gutter, 12, 12, 12) }
@@ -45,6 +60,10 @@ private class CodeEditor(context: android.content.Context) : EditText(context) {
     override fun onDraw(canvas: android.graphics.Canvas) {
         numbers.textSize = textSize * 0.9f; numbers.typeface = typeface
         for (i in 0 until lineCount) canvas.drawText("${i + 1}", scrollX + gutter * 0.75f, getLineBounds(i, null).toFloat(), numbers)
+        if (errorLine in 1..lineCount) {
+            val top = getLineBounds(errorLine - 1, null) - (lineHeight * 0.8f)
+            canvas.drawRect(scrollX.toFloat(), top, (scrollX + width).toFloat(), top + lineHeight, android.graphics.Paint().apply { color = 0x55ff4444 })
+        }
         super.onDraw(canvas)
     }
 }
@@ -162,7 +181,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             onCursor = { updateStatus() }
         }
-        editor.addTextChangedListener(watch { dirty = true; highlight(editor.text); updateStatus() })
+        editor.addTextChangedListener(watch { dirty = true; highlight(editor.text); problem = ""; (editor as CodeEditor).errorLine = 0; checkLocal(); updateStatus() })
         fileTabs = LinearLayout(this)
         crumb = small("")
         val symbols = strip(*listOf("Tab", "{", "}", "(", ")", "[", "]", ";", "=", "\"", "<", ">").map { k ->
@@ -182,7 +201,7 @@ class MainActivity : Activity() {
             setBackgroundColor(PANEL); setGravity(16); setPadding(dp(12), dp(8), dp(12), dp(8))
             addView(ImageView(context).apply { setImageResource(res("app")); clipToOutline = true; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(GREEN, BLUE)).apply { setCornerRadius(dp(10).toFloat()) }; setImageResource(res("ic_code")); setPadding(dp(6), dp(6), dp(6), dp(6)) }, dp(34), dp(34))
             addView(heading.apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(iconButton("save") { save(); toast("Tersimpan") }, dp(44), dp(44))
+            addView(iconButton("save") { save(); checkFile(); toast("Tersimpan") }, dp(44), dp(44))
             addView(iconButton("gear") { settings() }, dp(44), dp(44))
             addView(action("play", "Run", GREEN) { runFile() }, -2, dp(40))
         }
@@ -195,7 +214,7 @@ class MainActivity : Activity() {
         }.toTypedArray())
         setContentView(column().apply {
             setBackgroundColor(BG)
-            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(LinearLayout(context).apply { setBackgroundColor(GREEN); addView(status, LinearLayout.LayoutParams(0, -2, 1f)); addView(cursor) }); addView(nav)
+            addView(header); addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(LinearLayout(context).apply { setBackgroundColor(GREEN); status.setOnClickListener { jumpToError() }; addView(status, LinearLayout.LayoutParams(0, -2, 1f)); addView(cursor) }); addView(nav)
         })
         window.decorView.viewTreeObserver.addOnGlobalLayoutListener {
             val r = android.graphics.Rect(); window.decorView.getWindowVisibleDisplayFrame(r)
@@ -392,7 +411,7 @@ class MainActivity : Activity() {
         file = f
         if (f != null && f !in opened) opened.add(f)
         editor.setText(f?.readText() ?: "")
-        dirty = false; refreshTabs(); updateStatus()
+        dirty = false; refreshTabs(); highlight(editor.text); problem = ""; (editor as CodeEditor).errorLine = 0; checkLocal(); checkFile(); updateStatus()
     }
     private fun refreshTabs() {
         fileTabs.removeAllViews()
@@ -480,6 +499,71 @@ class MainActivity : Activity() {
         listFiles()
     }
 
+    private var problem = ""
+
+    private fun mark(line: Int, message: String) {
+        (editor as CodeEditor).errorLine = line
+        problem = "⚠ Baris $line: ${message.take(60)}"
+        updateStatus()
+    }
+
+    private fun jumpToError() {
+        val line = (editor as CodeEditor).errorLine
+        val layout = editor.layout ?: return
+        if (line in 1..layout.lineCount) { show(1); editor.requestFocus(); editor.setSelection(layout.getLineStart(line - 1)) }
+    }
+
+    // JSON dan HTML dicek langsung di aplikasi saat mengetik
+    private fun checkLocal() {
+        val ext = file?.extension?.lowercase() ?: return
+        val text = editor.text.toString()
+        if (text.isBlank() || text.length > 100_000) return
+        fun lineAt(at: Int) = text.take(at).count { it == '\n' } + 1
+        if (ext == "json") {
+            try {
+                val reader = android.util.JsonReader(text.reader())
+                reader.skipValue()
+                if (reader.peek() != android.util.JsonToken.END_DOCUMENT) mark(1, "ada teks sisa setelah JSON")
+            } catch (e: Exception) {
+                val line = Regex("line (\\d+)").find(e.message ?: "")?.groupValues?.get(1)?.toInt() ?: 1
+                mark(line, "JSON tidak valid")
+            }
+        } else if (ext == "html" || ext == "htm") {
+            val clean = Regex("<!--[\\s\\S]*?-->|(?<=<script[^>]{0,200}>)[\\s\\S]*?(?=</script>)|(?<=<style[^>]{0,200}>)[\\s\\S]*?(?=</style>)", RegexOption.IGNORE_CASE)
+                .replace(text) { m -> m.value.filter { it == '\n' } }
+            val stack = mutableListOf<Pair<String, Int>>()
+            val strict = setOf("div", "span", "section", "header", "footer", "nav", "main", "article", "button", "a", "ul", "ol", "table", "form", "script", "style", "head", "body", "html", "svg")
+            for (m in Regex("<(/?)([A-Za-z][\\w-]*)(?:\"[^\"]*\"|'[^']*'|[^'\">])*?(/?)>").findAll(clean)) {
+                val (closing, raw, self) = m.destructured
+                val tag = raw.lowercase()
+                if (tag !in strict || self == "/") continue
+                val line = clean.take(m.range.first).count { it == '\n' } + 1
+                if (closing.isEmpty()) stack.add(tag to line)
+                else if (stack.lastOrNull()?.first == tag) stack.removeAt(stack.lastIndex)
+                else return mark(line, "</$tag> tidak cocok" + (stack.lastOrNull()?.let { ", <${it.first}> baris ${it.second} belum ditutup" } ?: ""))
+            }
+            stack.lastOrNull()?.let { mark(it.second, "<${it.first}> belum ditutup") }
+        }
+    }
+
+    // JS, Python, dan shell dicek lewat Ubuntu saat dibuka atau disimpan
+    private fun checkFile() {
+        val f = file ?: return
+        val command = when (f.extension.lowercase()) {
+            "js", "mjs", "cjs" -> "node --check "
+            "sh" -> "bash -n "
+            "py" -> "python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "
+            else -> return
+        } + q(guest(f))
+        thread {
+            val (code, out) = runCatching { shell(command, 30) }.getOrNull() ?: return@thread
+            if (code <= 0 || code == 127) return@thread
+            val line = Regex("(?:line |\\.[cm]?js:)(\\d+)").findAll(out).lastOrNull()?.groupValues?.get(1)?.toInt() ?: return@thread
+            val message = out.lines().lastOrNull { "Error" in it || "error" in it } ?: "sintaks salah"
+            runOnUiThread { if (file == f && !dirty) mark(line, message.substringAfter("line $line: ")) }
+        }
+    }
+
     private fun closeTab(f: File) {
         save()
         opened.remove(f)
@@ -489,13 +573,14 @@ class MainActivity : Activity() {
         val at = maxOf(0, editor.selectionStart)
         val row = (editor.layout?.getLineForOffset(at) ?: 0)
         val col = at - (editor.layout?.getLineStart(row) ?: 0)
-        status.text = "HP lokal    ${if (dirty) "Belum disimpan" else "Tersimpan"}"
+        status.text = problem.ifEmpty { "HP lokal    ${if (dirty) "Belum disimpan" else "Tersimpan"}" }
+        status.setSingleLine(true)
         cursor.text = "Ln ${row + 1}, Col ${col + 1}"
     }
     private fun highlight(text: Editable) {
         text.getSpans(0, text.length, ForegroundColorSpan::class.java).forEach { text.removeSpan(it) }
         if (text.length > 20000) return
-        SYNTAX.forEach { (regex, color) ->
+        rules(file?.extension?.lowercase() ?: "").forEach { (regex, color) ->
             regex.findAll(text).forEach { text.setSpan(ForegroundColorSpan(color), it.range.first, it.range.last + 1, 33) }
         }
     }
@@ -516,11 +601,38 @@ class MainActivity : Activity() {
     }
 
     private fun runFile() {
-        val f = file ?: return toast("Belum ada file")
+        val f = file ?: return toast("Buka file dulu")
         save()
-        val tool = mapOf("sh" to "bash", "js" to "node", "py" to "python3")[f.extension] ?: return toast("Run mendukung .sh, .js, .py")
-        show(3)
-        window.decorView.postDelayed({ ubuntu.send("$tool ${q(guest(f))}\r") }, 300)
+        val tool = mapOf("sh" to "bash", "js" to "node", "mjs" to "node", "cjs" to "node", "py" to "python3")[f.extension]
+            ?: return toast("Mendukung .sh, .js, .py")
+        val check = when (tool) {
+            "bash" -> "bash -n"
+            "node" -> "node --check"
+            else -> "python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())'"
+        } + " " + q(guest(f))
+        var project = f.parentFile!!
+        while (tool == "node" && !File(project, "package.json").exists() && project != root && project != sdcard) project = project.parentFile ?: break
+        val hasPackage = tool == "node" && File(project, "package.json").exists()
+        val choices = mutableListOf("Cek sintaks saja (tidak dijalankan)", "Jalankan")
+        if (hasPackage) choices.add("npm install, lalu jalankan")
+        AlertDialog.Builder(this).setTitle(f.name).setItems(choices.toTypedArray()) { _, n ->
+            if (n == 0) {
+                toast("Memeriksa…")
+                thread {
+                    val r = runCatching { shell(check, 60) }.getOrElse { 1 to (it.message ?: "Gagal") }
+                    runOnUiThread {
+                        if (!isFinishing) AlertDialog.Builder(this).setTitle(if (r.first == 0) "Sintaks OK ✓" else "Ada masalah")
+                            .setMessage(r.second.takeLast(2000)).setPositiveButton("OK", null).show()
+                    }
+                }
+            } else {
+                val folder = if (hasPackage) project else f.parentFile!!
+                val links = if (folder.path.startsWith(sdcard.path)) " --no-bin-links" else ""
+                val install = if (n == 2) "npm install$links && " else ""
+                show(3)
+                window.decorView.postDelayed({ ubuntu.send("cd ${q(guest(folder))} && $install$tool ${q(guest(f))}\r") }, 300)
+            }
+        }.show()
     }
 
     private val presets = listOf(
