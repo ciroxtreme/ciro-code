@@ -445,6 +445,7 @@ class MainActivity : Activity() {
     private fun itemMenu(anchor: View, f: File) {
         val menu = PopupMenu(this, anchor)
         listOf("Salin alamat", "Ganti nama", "Hapus").forEachIndexed { i, name -> menu.menu.add(0, i, i, name) }
+        if (!under(f, root)) { menu.menu.add(0, 3, 3, "Pindah ke workspace"); menu.menu.add(0, 4, 4, "Salin ke workspace") }
         menu.setOnMenuItemClickListener {
             when (it.itemId) {
                 0 -> {
@@ -453,6 +454,8 @@ class MainActivity : Activity() {
                     toast("Disalin: " + guest(f))
                 }
                 1 -> rename(f)
+                3 -> toWorkspace(f, true)
+                4 -> toWorkspace(f, false)
                 else -> AlertDialog.Builder(this).setTitle(if (f.isDirectory) "Hapus folder beserta SEMUA isinya?" else "Hapus file?")
                     .setMessage(guest(f) + "\n\nTidak bisa dibatalkan.")
                     .setPositiveButton("Hapus") { _, _ -> remove(f) }.setNegativeButton("Batal", null).show()
@@ -463,6 +466,51 @@ class MainActivity : Activity() {
     }
 
     private fun under(child: File, parent: File) = child == parent || child.path.startsWith(parent.path + "/")
+
+    private fun toWorkspace(f: File, move: Boolean) {
+        val target = File(root, f.name)
+        if (target.exists()) return toast("Sudah ada \"${f.name}\" di workspace")
+        if (under(root, f)) return toast("Folder ini tidak bisa dipindah")
+        val verb = if (move) "Pindah" else "Salin"
+        AlertDialog.Builder(this).setTitle("$verb ke workspace?")
+            .setMessage("${guest(f)}\n→ ${guest(target)}\n\nFile di workspace ikut terhapus kalau aplikasi di-uninstall.")
+            .setPositiveButton(verb) { _, _ ->
+                save()
+                toast("Menyalin…")
+                thread {
+                    fun link(x: File) = x.canonicalFile != File(x.parentFile!!.canonicalFile, x.name)
+                    var skipped = 0
+                    fun copy(from: File, to: File) {
+                        if (link(from)) { skipped++; return }
+                        if (from.isDirectory) {
+                            check(to.isDirectory || to.mkdirs()) { "gagal membuat folder ${to.name}" }
+                            val children = checkNotNull(from.listFiles()) { "tidak bisa membaca ${from.name}" }
+                            children.forEach { copy(it, File(to, it.name)) }
+                        } else {
+                            from.copyTo(to)
+                            check(to.length() == from.length()) { "salinan ${from.name} tidak utuh" }
+                        }
+                    }
+                    val error = runCatching { copy(f, target) }.exceptionOrNull()
+                    runOnUiThread {
+                        if (error != null) {
+                            erase(target)
+                            toast("Gagal: ${error.message}. File asli tidak diubah.")
+                        } else if (move && skipped == 0) {
+                            if (!erase(f)) toast("Sudah disalin, tapi sebagian file asli gagal dihapus")
+                            fun moved(x: File) = if (under(x, f)) File(target.path + x.path.removePrefix(f.path)) else x
+                            for (i in opened.indices) opened[i] = moved(opened[i])
+                            file = file?.let { moved(it) }
+                            if (under(dir, f)) dir = f.parentFile!!
+                            expanded.removeAll { under(it, f) }
+                            refreshTabs()
+                            toast("Dipindah ke workspace")
+                        } else toast(if (move) "Disalin saja: ada tautan yang dilewati, file asli dibiarkan" else "Disalin ke workspace")
+                        listFiles()
+                    }
+                }
+            }.setNegativeButton("Batal", null).show()
+    }
 
     private fun rename(f: File) {
         val name = input("Nama baru").apply { setText(f.name); setSingleLine(true) }
